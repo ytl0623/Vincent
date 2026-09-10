@@ -1,0 +1,10 @@
+[Unit]
+Description=Run custom script once at boot
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/home/auo/Desktop/Demo/X11_GPU_to_DP/run_demo.sh
+
+[Install]
+WantedBy=multi-user.target

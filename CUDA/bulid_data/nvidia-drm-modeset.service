@@ -1,0 +1,12 @@
+[Unit]
+Description=Enable NVIDIA DRM modeset for custom pipeline
+After=multi-user.target
+
+[Service]
+Type=oneshot
+# 直接用最高權限執行 modprobe，不需透過外部腳本
+ExecStart=/sbin/modprobe nvidia-drm modeset=1
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

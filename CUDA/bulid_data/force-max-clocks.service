@@ -1,0 +1,11 @@
+[Unit]
+Description=Force Jetson Clocks to Maximum Performance
+After=nvpmodel.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/jetson_clocks
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

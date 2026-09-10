@@ -1,0 +1,161 @@
+#include "gpu_cal.cuh"
+#include <math.h>
+
+__constant__ int gpu_demura_levels[DEMURA_LEVELS];
+
+void init_gpu_demura_levels(int* host_levels) {
+    cudaMemcpyToSymbol(gpu_demura_levels, host_levels, sizeof(int) * DEMURA_LEVELS);
+}
+
+__device__ unsigned char interpolation(unsigned short x1, unsigned short y1, unsigned short x2, unsigned short x3, unsigned short y3) {
+    float x1_f = (float)x1;
+    float x2_f = (float)x2;
+    float x3_f = (float)x3;
+    float y1_f = (float)y1;
+    float y3_f = (float)y3;
+    float y2_f = y1_f + ( (x2_f - x1_f) / (x3_f - x1_f) ) * (y3_f - y1_f);
+    
+    y2_f = (y2_f <= 0.0f) ? 0.0f : (y2_f >= 255.0f) ? 255.0f : y2_f;
+    return (unsigned char)roundf(y2_f);
+}
+__device__ unsigned char pixel_level(unsigned char *d_R, unsigned char *d_G, unsigned char *d_B, 
+                                     unsigned char pixel_value, unsigned char main_color, int sub_pixel_idx, int w, int h) {
+    
+    int panel_res = w * h * DEMURA_COLORS;
+    int level = 0;
+    
+    // 修復: 將原本未宣告的 color_levels 替換為 gpu_demura_levels
+    if(pixel_value <= gpu_demura_levels[0]) level = 0;
+    else if(pixel_value <= gpu_demura_levels[1]) level = 1;
+    else if(pixel_value <= gpu_demura_levels[2]) level = 2;					
+    else if(pixel_value <= gpu_demura_levels[3]) level = 3;			
+    else if(pixel_value <= gpu_demura_levels[4]) level = 4;			
+    else if(pixel_value <= gpu_demura_levels[5]) level = 5;
+    else if(pixel_value <= gpu_demura_levels[6]) level = 6;
+    else if(pixel_value <= 255) level = 7;
+    
+    switch (main_color) {
+        case REF_R:  
+            return interpolation( 
+                    (level==0) ? 0.0f : gpu_demura_levels[level-1],
+                    (level==0) ? 0.0f : d_R[((level-1)*panel_res)+sub_pixel_idx],
+                    pixel_value,
+                    (level==7) ? 255.0f : gpu_demura_levels[level],
+                    (level==7) ? (d_R[((level-1)*panel_res)+sub_pixel_idx] * (255.0f / (float)gpu_demura_levels[level-1])) : d_R[(level*panel_res)+sub_pixel_idx]
+                    );
+        case REF_G:  
+            return interpolation( 
+                    (level==0) ? 0.0f : gpu_demura_levels[level-1],
+                    (level==0) ? 0.0f : d_G[((level-1)*panel_res)+sub_pixel_idx],
+                    pixel_value,
+                    (level==7) ? 255.0f : gpu_demura_levels[level],
+                    (level==7) ? (d_G[((level-1)*panel_res)+sub_pixel_idx] * (255.0f / (float)gpu_demura_levels[level-1])) : d_G[(level*panel_res)+sub_pixel_idx]
+                    );
+        case REF_B:  
+            return interpolation( 
+                    (level==0) ? 0.0f : gpu_demura_levels[level-1],
+                    (level==0) ? 0.0f : d_B[((level-1)*panel_res)+sub_pixel_idx],
+                    pixel_value,
+                    (level==7) ? 255.0f : gpu_demura_levels[level],
+                    (level==7) ? (d_B[((level-1)*panel_res)+sub_pixel_idx] * (255.0f / (float)gpu_demura_levels[level-1])) : d_B[(level*panel_res)+sub_pixel_idx]
+                    );
+    }
+    return 1;
+}
+
+__global__ void dg_cal(int *DG, unsigned char *in_frame, int pitch, int w, int h) {
+    int thread_idx = threadIdx.x + blockIdx.x * blockDim.x;
+    
+    if (thread_idx < (w * h)) {
+        int x = thread_idx % w;
+        int y = thread_idx / w;
+        int frame_pixel_idx = y * pitch + x * 4; //frame_pixel_idx(ARGB)
+    
+        //float scale = (bit_depth == 10) ? 4 : 16; //4096-?1024 : 4096->256
+        float scale = 16;
+
+        int R_index = in_frame[frame_pixel_idx+FRAME_R]*4; // 256 -> 1024
+        in_frame[frame_pixel_idx+FRAME_R] = (unsigned char)roundf((float)DG[R_index*DEMURA_COLORS+REF_R]/scale);// 4096 -> 255
+        int G_index = in_frame[frame_pixel_idx+FRAME_G]*4; // 256 -> 1024
+        in_frame[frame_pixel_idx+FRAME_G] = (unsigned char)roundf((float)DG[G_index*DEMURA_COLORS+REF_G]/scale);// 4096 -> 255
+        int B_index = in_frame[frame_pixel_idx+FRAME_B]*4; // 256 -> 1024
+        in_frame[frame_pixel_idx+FRAME_B] = (unsigned char)roundf((float)DG[B_index*DEMURA_COLORS+REF_B]/scale);// 4096 -> 255
+    }
+}
+
+__global__ void cdmc_cal(unsigned char *d_R, unsigned char *d_G, unsigned char *d_B, unsigned char *in_frame, int pitch, int w, int h) {
+    int thread_idx = threadIdx.x + blockIdx.x * blockDim.x;
+
+    if(thread_idx < (w * h)) { 
+        int x = thread_idx % w;
+        int y = thread_idx / w;
+        int frame_pixel_idx = y * pitch + x * 4; //input frame_pixel_idx(ARGB)
+        int ref_pixel_idx = thread_idx * 3; //ref_pixel_idx(RGB)
+        
+        int sub_pixel_sum_R = 0, sub_pixel_sum_G = 0, sub_pixel_sum_B = 0;
+
+        sub_pixel_sum_R += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_R, w, h); 
+        sub_pixel_sum_R += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_R, w, h); 
+        sub_pixel_sum_R += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_R, w, h); 
+        
+        sub_pixel_sum_G += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_G, w, h); 
+        sub_pixel_sum_G += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_G, w, h); 
+        sub_pixel_sum_G += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_G, w, h); 
+        
+        sub_pixel_sum_B += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_B, w, h); 
+        sub_pixel_sum_B += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_B, w, h); 
+        sub_pixel_sum_B += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_B, w, h); 
+        
+        in_frame[frame_pixel_idx+FRAME_R] = (sub_pixel_sum_R < 0) ? 0 : (sub_pixel_sum_R > 255) ? 255 : (unsigned char)sub_pixel_sum_R;
+        in_frame[frame_pixel_idx+FRAME_G] = (sub_pixel_sum_G < 0) ? 0 : (sub_pixel_sum_G > 255) ? 255 : (unsigned char)sub_pixel_sum_G;
+        in_frame[frame_pixel_idx+FRAME_B] = (sub_pixel_sum_B < 0) ? 0 : (sub_pixel_sum_B > 255) ? 255 : (unsigned char)sub_pixel_sum_B;
+        //in_frame[frame_pixel_idx+FRAME_A] = 0;
+    }
+}
+
+__device__ unsigned char dmc_pixel_level(unsigned char *ref_Grey_bmps, unsigned char pixel_value, int sub_pixel_idx, int w, int h) {
+    
+    int panel_res = w * h * DEMURA_COLORS;
+    int level = 0;
+    
+    // 修復: 將原本未宣告的 color_levels 替換為 gpu_demura_levels
+    if(pixel_value <= gpu_demura_levels[0]) level = 0;
+    else if(pixel_value <= gpu_demura_levels[1]) level = 1;
+    else if(pixel_value <= gpu_demura_levels[2]) level = 2;					
+    else if(pixel_value <= gpu_demura_levels[3]) level = 3;			
+    else if(pixel_value <= gpu_demura_levels[4]) level = 4;			
+    else if(pixel_value <= gpu_demura_levels[5]) level = 5;
+    else if(pixel_value <= gpu_demura_levels[6]) level = 6;
+    else if(pixel_value <= 255) level = 7;
+    
+     
+    return interpolation( 
+            (level==0) ? 0.0f : gpu_demura_levels[level-1],
+            (level==0) ? 0.0f : ref_Grey_bmps[((level-1)*panel_res)+sub_pixel_idx],
+            pixel_value,
+            (level==7) ? 255.0f : gpu_demura_levels[level],
+            (level==7) ? (ref_Grey_bmps[((level-1)*panel_res)+sub_pixel_idx] * (255.0f / (float)gpu_demura_levels[level-1])) : ref_Grey_bmps[(level*panel_res)+sub_pixel_idx]
+            );
+}
+
+__global__ void dmc_cal(unsigned char *d_ref_W, unsigned char *in_frame, int pitch, int w, int h) {
+    int thread_idx = threadIdx.x + blockIdx.x * blockDim.x;
+
+    if(thread_idx < (w * h)) { 
+        int x = thread_idx % w;
+        int y = thread_idx / w;
+        int frame_pixel_idx = y * pitch + x * 4; 
+        int ref_pixel_idx = thread_idx * 3;
+        
+        int sub_pixel_R = 0, sub_pixel_G = 0, sub_pixel_B = 0;
+
+        sub_pixel_R = dmc_pixel_level(d_ref_W, in_frame[frame_pixel_idx+FRAME_R], ref_pixel_idx+REF_R, w, h);     
+        sub_pixel_G = dmc_pixel_level(d_ref_W, in_frame[frame_pixel_idx+FRAME_G], ref_pixel_idx+REF_G, w, h);        
+        sub_pixel_B = dmc_pixel_level(d_ref_W, in_frame[frame_pixel_idx+FRAME_B], ref_pixel_idx+REF_B, w, h); 
+        
+        in_frame[frame_pixel_idx+FRAME_R] = (sub_pixel_R < 0) ? 0 : (sub_pixel_R > 255) ? 255 : (unsigned char)sub_pixel_R;
+        in_frame[frame_pixel_idx+FRAME_G] = (sub_pixel_G < 0) ? 0 : (sub_pixel_G > 255) ? 255 : (unsigned char)sub_pixel_G;
+        in_frame[frame_pixel_idx+FRAME_B] = (sub_pixel_B < 0) ? 0 : (sub_pixel_B > 255) ? 255 : (unsigned char)sub_pixel_B;
+        //in_frame[frame_pixel_idx+FRAME_A] = 0;
+    }
+}

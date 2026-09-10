@@ -1,0 +1,24 @@
+步驟一：更新系統套件清單
+在安裝任何新套件之前，先確保系統清單是最新的：
+sudo apt update
+
+步驟二：安裝編譯工具與依賴庫 (GStreamer, DRM, GPIO)
+這會安裝 g++、make 以及程式碼中 pkg-config 所需的所有開發者版本（-dev）套件庫：
+sudo apt install -y build-essential pkg-config \
+libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+gstreamer1.0-plugins-good gstreamer1.0-tools \
+libdrm-dev libv4l-dev libgpiod-dev
+
+sudo apt install -y cuda-toolkit-12-6
+
+步驟三：安裝虛擬桌面與 Dummy 顯示驅動
+為了讓 start_desktop.sh 能夠順利建立 :1 的虛擬螢幕並啟動 XFCE 桌面，必須安裝以下套件：
+sudo apt install -y xserver-xorg-video-dummy x11-xserver-utils xfce4 dbus-x11
+sudo apt-get install xfce4-terminal -y
+
+
+備註:
+1. 所有.sh 執行檔要chmod +x
+2. ble_service
+3. 關鎖定螢幕
+4. 

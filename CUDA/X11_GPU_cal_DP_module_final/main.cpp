@@ -1,0 +1,358 @@
+#include <iostream>
+#include <pthread.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <cuda.h>
+#include <cuda_runtime.h>
+#include <cudaEGL.h>
+#include <gst/gst.h>
+#include <gst/app/gstappsink.h>
+
+#include "NvDrmRenderer.h"
+#include "NvBufSurface.h"
+#include "config.h"
+#include "cpu_gpu_bridge.h" 
+#include <chrono>
+#include <string>
+
+//===========
+#include <iomanip>
+#include <cstdlib>
+
+//=========== catch
+#include <signal.h> // 加入 signal 標頭檔
+
+// 新增全域變數做為觸發開關
+volatile sig_atomic_t g_trigger_dump = 0;
+
+// 新增訊號處理函式
+void handle_sigusr1(int sig) {
+    g_trigger_dump = 1; // 收到指令時將開關打開
+}
+
+
+using namespace std;
+
+// 專案內部設定函式，實作放在 NvDrmRenderer.cpp。這樣可維持只修改
+// .cpp 的需求，不必更動 NVIDIA 的 NvDrmRenderer.h 介面。
+void configureDrmOutputSize(uint32_t width, uint32_t height);
+
+// DRM HDR Metadata
+struct drm_tegra_hdr_metadata_smpte_2086 {
+    uint16_t display_primaries[3][2];
+    uint16_t white_point[2];
+    uint32_t max_display_mastering_luminance;
+    uint32_t min_display_mastering_luminance;
+};
+
+static constexpr int MAX_DRM_OUTPUTS = 2;
+static constexpr int RENDER_BUFFERS_PER_OUTPUT = 4;
+
+struct drm_output_t {
+    NvDrmRenderer *renderer;
+    int render_fd[RENDER_BUFFERS_PER_OUTPUT];
+    int next_initial_buffer;
+};
+
+struct context_t {
+    drm_output_t outputs[MAX_DRM_OUTPUTS];
+    int output_count;
+    int canvas_width;
+    int canvas_height;
+    int output_width;
+    int output_height;
+};
+
+// 使用 CUDA device-to-device 2D copy 擷取完整補償畫面的其中一塊區域。
+// 來源與目的都是 RGBA pitch-linear surface，不經過縮放、插值或色彩轉換。
+static bool copy_cuda_region_to_drm_buffer(const CUeglFrame &src_frame,
+                                           int source_x,
+                                           int source_y,
+                                           int width,
+                                           int height,
+                                           int dst_fd) {
+    NvBufSurface *dst_surface = nullptr;
+    if (NvBufSurfaceFromFd(dst_fd, reinterpret_cast<void **>(&dst_surface)) != 0 ||
+        !dst_surface) {
+        cerr << "[錯誤] NvBufSurfaceFromFd failed, fd=" << dst_fd << endl;
+        return false;
+    }
+
+    if (NvBufSurfaceMapEglImage(dst_surface, 0) != 0) {
+        cerr << "[錯誤] NvBufSurfaceMapEglImage failed, fd=" << dst_fd << endl;
+        return false;
+    }
+
+    CUgraphicsResource dst_resource = nullptr;
+    CUresult cu_result = cuGraphicsEGLRegisterImage(
+        &dst_resource,
+        dst_surface->surfaceList[0].mappedAddr.eglImage,
+        CU_GRAPHICS_MAP_RESOURCE_FLAGS_NONE);
+    if (cu_result != CUDA_SUCCESS) {
+        NvBufSurfaceUnMapEglImage(dst_surface, 0);
+        cerr << "[錯誤] cuGraphicsEGLRegisterImage failed, fd=" << dst_fd << endl;
+        return false;
+    }
+
+    CUeglFrame dst_frame;
+    cu_result = cuGraphicsResourceGetMappedEglFrame(
+        &dst_frame, dst_resource, 0, 0);
+
+    bool success = false;
+    if (cu_result == CUDA_SUCCESS &&
+        src_frame.frameType == CU_EGL_FRAME_TYPE_PITCH &&
+        dst_frame.frameType == CU_EGL_FRAME_TYPE_PITCH) {
+        const unsigned char *src =
+            static_cast<const unsigned char *>(src_frame.frame.pPitch[0]) +
+            source_y * src_frame.pitch + source_x * 4;
+        unsigned char *dst =
+            static_cast<unsigned char *>(dst_frame.frame.pPitch[0]);
+
+        cudaError_t copy_result = cudaMemcpy2D(
+            dst,
+            dst_frame.pitch,
+            src,
+            src_frame.pitch,
+            static_cast<size_t>(width) * 4,
+            height,
+            cudaMemcpyDeviceToDevice);
+        success = (copy_result == cudaSuccess);
+        if (!success) {
+            cerr << "[錯誤] cudaMemcpy2D failed: "
+                 << cudaGetErrorString(copy_result) << endl;
+        }
+    } else {
+        cerr << "[錯誤] DRM copy 需要 CUDA pitch-linear EGL frame" << endl;
+    }
+
+    cuGraphicsUnregisterResource(dst_resource);
+    NvBufSurfaceUnMapEglImage(dst_surface, 0);
+    return success;
+}
+
+// 處理 GStreamer 送來的每一幀硬體影像
+
+static GstFlowReturn new_sample_callback(GstAppSink *appsink, gpointer data) {
+    context_t *ctx = (context_t *)data;
+
+    GstSample *sample = gst_app_sink_pull_sample(appsink);
+    if (!sample) return GST_FLOW_ERROR;
+
+    GstBuffer *buffer = gst_sample_get_buffer(sample);
+    GstMapInfo map;
+    
+    // 映射 GstBuffer 取得底層的 NvBufSurface (NVMM)
+    if (gst_buffer_map(buffer, &map, GST_MAP_READ)) {
+        NvBufSurface *cuda_surf = (NvBufSurface *)map.data;
+
+        if (cuda_surf && NvBufSurfaceMapEglImage(cuda_surf, 0) == 0) {
+            CUgraphicsResource pResource;
+            // 將 NvBufSurface 註冊給 CUDA
+            cuGraphicsEGLRegisterImage(&pResource, cuda_surf->surfaceList[0].mappedAddr.eglImage, CU_GRAPHICS_MAP_RESOURCE_FLAGS_NONE);
+            
+            CUeglFrame eglFrame;
+            cuGraphicsResourceGetMappedEglFrame(&eglFrame, pResource, 0, 0);
+
+
+            // 執行自定義 CUDA 運算
+            //gpu_process(eglFrame, NULL, CDMC_swi);
+            //gpu_process(eglFrame, ctx->panel_width, ctx->panel_height, NULL, CDMC_swi);
+            gpucal_process(eglFrame, NULL);
+            cudaDeviceSynchronize(); 
+
+            // ===== 指令觸發截取程式碼 =====
+            if (g_trigger_dump) { 
+                int pitch = eglFrame.pitch;
+                int h = ctx->canvas_height;
+                int w = ctx->canvas_width;
+                unsigned char* h_data = (unsigned char*)malloc(pitch * h);
+                
+                // 從 GPU 拉回運算完的畫面
+                cudaMemcpy(h_data, eglFrame.frame.pPitch[0], pitch * h, cudaMemcpyDeviceToHost);
+                
+                FILE *f = fopen("dp_output_dump.raw", "wb");
+                if (f) {
+                    fwrite(h_data, 1, pitch * h, f);
+                    fclose(f);
+                    cout << "\n[Debug] 收到截取指令！成功儲存當下畫面至 dp_output_dump.raw" << endl;
+                }
+                free(h_data);
+                
+                // 重置標記，準備接收下一次指令
+                g_trigger_dump = 0; 
+            }
+
+            // 不使用 NvBufSurfTransform。CUDA 直接將完整補償畫面的上、下半部
+            // 複製至兩個單片尺寸的 DRM buffer，避免 driver 忽略 plane src_y。
+            for (int output_index = 0; output_index < ctx->output_count; ++output_index) {
+                drm_output_t &output = ctx->outputs[output_index];
+                int active_render_fd;
+
+                if (output.next_initial_buffer < RENDER_BUFFERS_PER_OUTPUT) {
+                    active_render_fd = output.render_fd[output.next_initial_buffer++];
+                } else {
+                    active_render_fd = output.renderer->dequeBuffer();
+                }
+
+                int source_y = output_index * ctx->output_height;
+                if (!copy_cuda_region_to_drm_buffer(
+                        eglFrame,
+                        0,
+                        source_y,
+                        ctx->output_width,
+                        ctx->output_height,
+                        active_render_fd)) {
+                    cerr << "[錯誤] 無法擷取補償後畫面的區域給 DRM output "
+                         << output_index << endl;
+                    continue;
+                }
+
+                output.renderer->enqueBuffer(active_render_fd);
+            }
+
+            cuGraphicsUnregisterResource(pResource);
+            NvBufSurfaceUnMapEglImage(cuda_surf, 0);
+        }
+        gst_buffer_unmap(buffer, &map);
+    }
+    gst_sample_unref(sample);
+    return GST_FLOW_OK;
+} 
+
+int main(int argc, char *argv[]) {
+
+    //=========== catch
+    signal(SIGUSR1, handle_sigusr1);
+
+    if (argc < 2) {
+        cerr << "用法: " << argv[0] << " <config.csv>" << endl;
+        cerr << "範例: " << argv[0] << " config.csv" << endl;
+        return -1;
+    }
+
+    const char *config_path = argv[1];
+    
+    //setenv("CDMC_CONFIG_PATH", config_path, 1);
+    setenv("__GL_SYNC_TO_VBLANK", "0", 1);
+    
+    gst_init(&argc, &argv);
+    init_process(config_path);
+    ConfigData config;
+    parse_config_csv(config_path, &config); 
+    
+    context_t ctx = {0};
+    ctx.canvas_width = config.panel_width;
+    ctx.canvas_height = config.panel_height;
+
+    // 暫時固定為 1W x 2H：config 內記錄的是完整大桌面／補償圖尺寸，
+    // 上半部送到 output 0，下半部送到 output 1。
+    ctx.output_count = 2;
+
+    if ((ctx.canvas_height % 2) != 0) {
+        cerr << "[錯誤] 1W x 2H 模式的 panel_height 必須能被 2 整除" << endl;
+        return -1;
+    }
+
+    ctx.output_width = ctx.canvas_width;
+    ctx.output_height = ctx.canvas_height / 2;
+    configureDrmOutputSize(ctx.output_width, ctx.output_height);
+
+
+    cout << "[系統] 準備依據 config.csv 啟動虛擬桌面..." << endl;
+    string command = "./start_desktop.sh " + to_string(ctx.canvas_width) + " " + to_string(ctx.canvas_height);
+    int result = system(command.c_str());
+
+    if (result == 0) {
+        cout << "[系統] 虛擬桌面已成功啟動，解析度: "
+             << ctx.canvas_width << "x" << ctx.canvas_height << endl;
+    } else {
+        cerr << "[錯誤] 虛擬桌面啟動失敗！請確認腳本權限與密碼設定。" << endl;
+        return -1; 
+    }
+
+    // 每個 renderer 現在只接收單片 W x H buffer；上下區域已在 CUDA copy
+    // 階段分離，因此兩個 DRM output 的來源起點都是 (0, 0)。
+    struct drm_tegra_hdr_metadata_smpte_2086 metadata = {0};
+    int connector[MAX_DRM_OUTPUTS] = {0, 1};
+    int crtc[MAX_DRM_OUTPUTS] = {-1, -1};
+    // 兩片面板下緣對下緣拼接：固定將第二片實體輸出旋轉 180 度。
+    bool rotate_180[MAX_DRM_OUTPUTS] = {false, true};
+
+    for (int i = 0; i < ctx.output_count; ++i) {
+        string renderer_name = "renderer" + to_string(i);
+
+        ctx.outputs[i].renderer = NvDrmRenderer::createDrmRenderer(
+            renderer_name.c_str(),
+            ctx.output_width,
+            ctx.output_height,
+            0,
+            rotate_180[i] ? 1 : 0, // 此專案版本以 w_y 傳遞 DRM 旋轉旗標
+            connector[i],
+            crtc[i],
+            metadata,
+            false);
+
+        if (!ctx.outputs[i].renderer) {
+            cerr << "[錯誤] DRM output " << i << " 建立失敗；connector="
+                 << connector[i] << ", crtc=" << crtc[i] << endl;
+            return -1;
+        }
+        ctx.outputs[i].renderer->setFPS(60);
+    }
+
+    // 分配 DRM 渲染緩衝區 (NV12 + Pitch Linear)
+    NvBufSurf::NvCommonAllocateParams cParams = {0};
+    cParams.colorFormat = NVBUF_COLOR_FORMAT_RGBA;  
+    cParams.width = ctx.output_width;
+    cParams.height = ctx.output_height;
+    cParams.memtag = NvBufSurfaceTag_VIDEO_CONVERT;
+    cParams.memType = NVBUF_MEM_SURFACE_ARRAY;
+    cParams.layout = NVBUF_LAYOUT_PITCH;
+
+    for (int output_index = 0; output_index < ctx.output_count; ++output_index) {
+        for (int i = 0; i < RENDER_BUFFERS_PER_OUTPUT; ++i) {
+            NvBufSurf::NvAllocate(&cParams, 1, &ctx.outputs[output_index].render_fd[i]);
+        }
+    }
+
+    cout << "[模式] 固定 1W x 2H：Xorg Dummy 大桌面 -> CUDA 整張補償"
+         << " -> DRM 上/下半部雙輸出" << endl;
+    
+    // 固定的 GStreamer 管線：抓取背景虛擬桌面 DISPLAY=:1
+    gchar *pipeline_str = g_strdup_printf(
+        "ximagesrc display-name=:1 use-damage=0 ! video/x-raw, framerate=60/1 ! "
+        "nvvidconv ! video/x-raw(memory:NVMM), width=%d, height=%d, format=RGBA ! appsink name=mysink sync=true",
+        ctx.canvas_width, ctx.canvas_height
+    );
+
+    GstElement *pipeline = gst_parse_launch(pipeline_str, NULL);
+    g_free(pipeline_str);
+    if (!pipeline) { cerr << "管線建立失敗" << endl; return -1; }
+
+    // 設定 AppSink 回呼函數，將影像引入 C++ 控制流
+    GstElement *appsink = gst_bin_get_by_name(GST_BIN(pipeline), "mysink");
+    g_object_set(appsink, "emit-signals", TRUE, NULL);
+    g_signal_connect(appsink, "new-sample", G_CALLBACK(new_sample_callback), &ctx);
+    gst_object_unref(appsink);
+
+    cout << "啟動主運算迴圈..." << endl;
+    gst_element_set_state(pipeline, GST_STATE_PLAYING);
+
+    // 阻塞等待 EOS 或錯誤
+    GstBus *bus = gst_element_get_bus(pipeline);
+    GstMessage *msg = gst_bus_timed_pop_filtered(bus, GST_CLOCK_TIME_NONE, (GstMessageType)(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+    gst_message_unref(msg);
+    gst_object_unref(bus);
+
+    gst_element_set_state(pipeline, GST_STATE_NULL);
+    gst_object_unref(pipeline);
+    
+    for (int i = 0; i < ctx.output_count; ++i) {
+        ctx.outputs[i].renderer->enqueBuffer(-1);
+        delete ctx.outputs[i].renderer;
+    }
+    deinit_process();
+
+    cout << "程式正常結束。" << endl;
+    return 0;
+}
