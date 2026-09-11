@@ -62,6 +62,12 @@ struct context_t {
     int canvas_height;
     int output_width;
     int output_height;
+
+    // 效能計算
+    uint64_t frame_count;
+    double batch_buffer_time;
+    double batch_cuda_time;
+    double batch_drm_time;
 };
 
 // 使用 CUDA Kernel 擷取補償畫面的指定區域，並依照指定角度旋轉寫入 DRM buffer。
@@ -137,6 +143,8 @@ static bool copy_and_rotate_cuda_region_to_drm_buffer(const CUeglFrame &src_fram
 static GstFlowReturn new_sample_callback(GstAppSink *appsink, gpointer data) {
     context_t *ctx = (context_t *)data;
 
+    auto t_start = std::chrono::high_resolution_clock::now();
+
     GstSample *sample = gst_app_sink_pull_sample(appsink);
     if (!sample) return GST_FLOW_ERROR;
 
@@ -155,12 +163,15 @@ static GstFlowReturn new_sample_callback(GstAppSink *appsink, gpointer data) {
             CUeglFrame eglFrame;
             cuGraphicsResourceGetMappedEglFrame(&eglFrame, pResource, 0, 0);
 
+            auto t_buf_end = std::chrono::high_resolution_clock::now();
 
             // 執行自定義 CUDA 運算
             //gpu_process(eglFrame, NULL, CDMC_swi);
             //gpu_process(eglFrame, ctx->panel_width, ctx->panel_height, NULL, CDMC_swi);
             gpucal_process(eglFrame, NULL);
             cudaDeviceSynchronize(); 
+
+            auto t_cuda_end = std::chrono::high_resolution_clock::now();
 
             // ===== 指令觸發截取程式碼 =====
             if (g_trigger_dump) { 
@@ -219,8 +230,40 @@ static GstFlowReturn new_sample_callback(GstAppSink *appsink, gpointer data) {
                 output.renderer->enqueBuffer(active_render_fd);
             }
 
+            auto t_drm_end = std::chrono::high_resolution_clock::now();
+
             cuGraphicsUnregisterResource(pResource);
             NvBufSurfaceUnMapEglImage(cuda_surf, 0);
+
+            // 效能計算與即時輸出
+            double buf_ms  = std::chrono::duration<double, std::milli>(t_buf_end - t_start).count();
+            double cuda_ms = std::chrono::duration<double, std::milli>(t_cuda_end - t_buf_end).count();
+            double drm_ms  = std::chrono::duration<double, std::milli>(t_drm_end - t_cuda_end).count();
+
+            ctx->batch_buffer_time += buf_ms;
+            ctx->batch_cuda_time   += cuda_ms;
+            ctx->batch_drm_time    += drm_ms;
+            ctx->frame_count++;
+
+            constexpr int REPORT_INTERVAL = 120; // 每 120 幀（約 1~2 秒）輸出一次區間平均
+            if (ctx->frame_count % REPORT_INTERVAL == 0) {
+                double avg_buf  = ctx->batch_buffer_time / REPORT_INTERVAL;
+                double avg_cuda = ctx->batch_cuda_time / REPORT_INTERVAL;
+                double avg_drm  = ctx->batch_drm_time / REPORT_INTERVAL;
+                double avg_total = avg_buf + avg_cuda + avg_drm;
+                double fps = (avg_total > 0.0) ? (1000.0 / avg_total) : 0.0;
+
+                cout << "[效能監控] 幀數: " << ctx->frame_count 
+                     << " | 平均單張: " << fixed << setprecision(2) << avg_total << " ms "
+                     << "(取Buffer: " << avg_buf << " ms, "
+                     << "CUDA運算: " << avg_cuda << " ms, "
+                     << "DRM輸出: " << avg_drm << " ms) | "
+                     << "即時FPS: " << fps << endl;
+
+                ctx->batch_buffer_time = 0.0;
+                ctx->batch_cuda_time   = 0.0;
+                ctx->batch_drm_time    = 0.0;
+            }
         }
         gst_buffer_unmap(buffer, &map);
     }
