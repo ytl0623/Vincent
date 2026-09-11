@@ -12,6 +12,7 @@
 #include "NvBufSurface.h"
 #include "config.h"
 #include "cpu_gpu_bridge.h" 
+#include "gpu_cal.cuh"
 #include <chrono>
 #include <string>
 
@@ -63,14 +64,17 @@ struct context_t {
     int output_height;
 };
 
-// 使用 CUDA device-to-device 2D copy 擷取完整補償畫面的其中一塊區域。
-// 來源與目的都是 RGBA pitch-linear surface，不經過縮放、插值或色彩轉換。
-static bool copy_cuda_region_to_drm_buffer(const CUeglFrame &src_frame,
-                                           int source_x,
-                                           int source_y,
-                                           int width,
-                                           int height,
-                                           int dst_fd) {
+// 使用 CUDA Kernel 擷取補償畫面的指定區域，並依照指定角度旋轉寫入 DRM buffer。
+// 來源與目的都是 RGBA pitch-linear surface。
+static bool copy_and_rotate_cuda_region_to_drm_buffer(const CUeglFrame &src_frame,
+                                                      int source_x,
+                                                      int source_y,
+                                                      int slice_w,
+                                                      int slice_h,
+                                                      int dst_w,
+                                                      int dst_h,
+                                                      RotationMode rot_mode,
+                                                      int dst_fd) {
     NvBufSurface *dst_surface = nullptr;
     if (NvBufSurfaceFromFd(dst_fd, reinterpret_cast<void **>(&dst_surface)) != 0 ||
         !dst_surface) {
@@ -102,23 +106,21 @@ static bool copy_cuda_region_to_drm_buffer(const CUeglFrame &src_frame,
     if (cu_result == CUDA_SUCCESS &&
         src_frame.frameType == CU_EGL_FRAME_TYPE_PITCH &&
         dst_frame.frameType == CU_EGL_FRAME_TYPE_PITCH) {
-        const unsigned char *src =
-            static_cast<const unsigned char *>(src_frame.frame.pPitch[0]) +
-            source_y * src_frame.pitch + source_x * 4;
-        unsigned char *dst =
-            static_cast<unsigned char *>(dst_frame.frame.pPitch[0]);
-
-        cudaError_t copy_result = cudaMemcpy2D(
-            dst,
-            dst_frame.pitch,
-            src,
+        cudaError_t copy_result = cuda_rotate_crop_rgba(
+            static_cast<const unsigned char *>(src_frame.frame.pPitch[0]),
             src_frame.pitch,
-            static_cast<size_t>(width) * 4,
-            height,
-            cudaMemcpyDeviceToDevice);
+            source_x,
+            source_y,
+            slice_w,
+            slice_h,
+            static_cast<unsigned char *>(dst_frame.frame.pPitch[0]),
+            dst_frame.pitch,
+            dst_w,
+            dst_h,
+            rot_mode);
         success = (copy_result == cudaSuccess);
         if (!success) {
-            cerr << "[錯誤] cudaMemcpy2D failed: "
+            cerr << "[錯誤] cuda_rotate_crop_rgba failed: "
                  << cudaGetErrorString(copy_result) << endl;
         }
     } else {
@@ -164,7 +166,6 @@ static GstFlowReturn new_sample_callback(GstAppSink *appsink, gpointer data) {
             if (g_trigger_dump) { 
                 int pitch = eglFrame.pitch;
                 int h = ctx->canvas_height;
-                int w = ctx->canvas_width;
                 unsigned char* h_data = (unsigned char*)malloc(pitch * h);
                 
                 // 從 GPU 拉回運算完的畫面
@@ -182,8 +183,10 @@ static GstFlowReturn new_sample_callback(GstAppSink *appsink, gpointer data) {
                 g_trigger_dump = 0; 
             }
 
-            // 不使用 NvBufSurfTransform。CUDA 直接將完整補償畫面的上、下半部
-            // 複製至兩個單片尺寸的 DRM buffer，避免 driver 忽略 plane src_y。
+            // 橫向 2W x 1H：左半部送往 output 0 (上片, CW 90°)，右半部送往 output 1 (下片, CW 270°)
+            int slice_w = ctx->canvas_width / ctx->output_count;
+            int slice_h = ctx->canvas_height;
+
             for (int output_index = 0; output_index < ctx->output_count; ++output_index) {
                 drm_output_t &output = ctx->outputs[output_index];
                 int active_render_fd;
@@ -194,15 +197,21 @@ static GstFlowReturn new_sample_callback(GstAppSink *appsink, gpointer data) {
                     active_render_fd = output.renderer->dequeBuffer();
                 }
 
-                int source_y = output_index * ctx->output_height;
-                if (!copy_cuda_region_to_drm_buffer(
+                int source_x = output_index * slice_w;
+                int source_y = 0;
+                RotationMode rot_mode = (output_index == 0) ? ROTATION_CW_90 : ROTATION_CW_270;
+
+                if (!copy_and_rotate_cuda_region_to_drm_buffer(
                         eglFrame,
-                        0,
+                        source_x,
                         source_y,
+                        slice_w,
+                        slice_h,
                         ctx->output_width,
                         ctx->output_height,
+                        rot_mode,
                         active_render_fd)) {
-                    cerr << "[錯誤] 無法擷取補償後畫面的區域給 DRM output "
+                    cerr << "[錯誤] 無法擷取並旋轉補償後畫面的區域給 DRM output "
                          << output_index << endl;
                     continue;
                 }
@@ -244,39 +253,39 @@ int main(int argc, char *argv[]) {
     ctx.canvas_width = config.panel_width;
     ctx.canvas_height = config.panel_height;
 
-    // 暫時固定為 1W x 2H：config 內記錄的是完整大桌面／補償圖尺寸，
-    // 上半部送到 output 0，下半部送到 output 1。
+    // 橫向 2W x 1H 雙螢幕模式：
+    // 大桌面為 1320x1036，左半部 (660x1036) 順時針轉 90 度輸出至 output 0 (上片: 1036x660)
+    // 右半部 (660x1036) 順時針轉 270 度輸出至 output 1 (下片: 1036x660)
     ctx.output_count = 2;
 
-    if ((ctx.canvas_height % 2) != 0) {
-        cerr << "[錯誤] 1W x 2H 模式的 panel_height 必須能被 2 整除" << endl;
+    if ((ctx.canvas_width % 2) != 0) {
+        cerr << "[錯誤] 2W x 1H 模式的 canvas_width 必須能被 2 整除" << endl;
         return -1;
     }
 
-    ctx.output_width = ctx.canvas_width;
-    ctx.output_height = ctx.canvas_height / 2;
+    ctx.output_width = ctx.canvas_height;       // 1036
+    ctx.output_height = ctx.canvas_width / 2;    // 660
     configureDrmOutputSize(ctx.output_width, ctx.output_height);
 
 
-    cout << "[系統] 準備依據 config.csv 啟動虛擬桌面..." << endl;
-    string command = "./start_desktop.sh " + to_string(ctx.canvas_width) + " " + to_string(ctx.canvas_height);
+    cout << "[系統] 準備依據 config.csv 啟動虛擬桌面 (120Hz)..." << endl;
+    string command = "./start_desktop.sh " + to_string(ctx.canvas_width) + " " + to_string(ctx.canvas_height) + " 120";
     int result = system(command.c_str());
 
     if (result == 0) {
         cout << "[系統] 虛擬桌面已成功啟動，解析度: "
-             << ctx.canvas_width << "x" << ctx.canvas_height << endl;
+             << ctx.canvas_width << "x" << ctx.canvas_height << " @ 120Hz" << endl;
     } else {
         cerr << "[錯誤] 虛擬桌面啟動失敗！請確認腳本權限與密碼設定。" << endl;
         return -1; 
     }
 
-    // 每個 renderer 現在只接收單片 W x H buffer；上下區域已在 CUDA copy
-    // 階段分離，因此兩個 DRM output 的來源起點都是 (0, 0)。
+    // 每個 renderer 接收單片 W x H buffer
     struct drm_tegra_hdr_metadata_smpte_2086 metadata = {0};
     int connector[MAX_DRM_OUTPUTS] = {0, 1};
     int crtc[MAX_DRM_OUTPUTS] = {-1, -1};
-    // 兩片面板下緣對下緣拼接：固定將第二片實體輸出旋轉 180 度。
-    bool rotate_180[MAX_DRM_OUTPUTS] = {false, true};
+    // 旋轉已由 CUDA Kernel 處理，DRM Plane 不需額外硬體旋轉
+    bool rotate_180[MAX_DRM_OUTPUTS] = {false, false};
 
     for (int i = 0; i < ctx.output_count; ++i) {
         string renderer_name = "renderer" + to_string(i);
@@ -297,7 +306,7 @@ int main(int argc, char *argv[]) {
                  << connector[i] << ", crtc=" << crtc[i] << endl;
             return -1;
         }
-        ctx.outputs[i].renderer->setFPS(60);
+        ctx.outputs[i].renderer->setFPS(120);
     }
 
     // 分配 DRM 渲染緩衝區 (NV12 + Pitch Linear)
@@ -315,12 +324,13 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    cout << "[模式] 固定 1W x 2H：Xorg Dummy 大桌面 -> CUDA 整張補償"
-         << " -> DRM 上/下半部雙輸出" << endl;
+    cout << "[模式] 橫向 2W x 1H 雙螢幕模式：Xorg Dummy 桌面 (" << ctx.canvas_width << "x" << ctx.canvas_height
+         << ") @ 120Hz -> CUDA 補償 -> CUDA 切片旋轉 (上片 CW 90°, 下片 CW 270°) -> DRM 雙輸出 ("
+         << ctx.output_width << "x" << ctx.output_height << ") @ 120Hz" << endl;
     
-    // 固定的 GStreamer 管線：抓取背景虛擬桌面 DISPLAY=:1
+    // 固定的 GStreamer 管線：抓取背景虛擬桌面 DISPLAY=:1 (120 FPS)
     gchar *pipeline_str = g_strdup_printf(
-        "ximagesrc display-name=:1 use-damage=0 ! video/x-raw, framerate=60/1 ! "
+        "ximagesrc display-name=:1 use-damage=0 ! video/x-raw, framerate=120/1 ! "
         "nvvidconv ! video/x-raw(memory:NVMM), width=%d, height=%d, format=RGBA ! appsink name=mysink sync=true",
         ctx.canvas_width, ctx.canvas_height
     );

@@ -1,5 +1,6 @@
 #include "gpu_cal.cuh"
 #include <math.h>
+#include <stdint.h>
 
 __constant__ int gpu_demura_levels[DEMURA_LEVELS];
 
@@ -158,4 +159,73 @@ __global__ void dmc_cal(unsigned char *d_ref_W, unsigned char *in_frame, int pit
         in_frame[frame_pixel_idx+FRAME_B] = (sub_pixel_B < 0) ? 0 : (sub_pixel_B > 255) ? 255 : (unsigned char)sub_pixel_B;
         //in_frame[frame_pixel_idx+FRAME_A] = 0;
     }
+}
+
+// 支援 90度、180度、270度旋轉並直接寫入目標 DRM Buffer (RGBA 4-bytes uint32_t)
+__global__ void rotate_crop_kernel(
+    const unsigned char * __restrict__ d_src, int src_pitch,
+    int src_x_offset, int src_y_offset,
+    int slice_w, int slice_h,
+    unsigned char * __restrict__ d_dst, int dst_pitch,
+    int dst_w, int dst_h,
+    RotationMode rot_mode)
+{
+    int x_dst = blockIdx.x * blockDim.x + threadIdx.x;
+    int y_dst = blockIdx.y * blockDim.y + threadIdx.y;
+
+    if (x_dst >= dst_w || y_dst >= dst_h) return;
+
+    int x_src_rel = 0;
+    int y_src_rel = 0;
+
+    if (rot_mode == ROTATION_CW_90) {
+        // 順時針 90 度 (Clockwise 90°)
+        // x_dst = slice_h - 1 - y_src_rel
+        // y_dst = x_src_rel
+        x_src_rel = y_dst;
+        y_src_rel = slice_h - 1 - x_dst;
+    } else if (rot_mode == ROTATION_CW_270) {
+        // 順時針 270 度 (Clockwise 270° / 逆時針 90°)
+        // x_dst = y_src_rel
+        // y_dst = slice_w - 1 - x_src_rel
+        x_src_rel = slice_w - 1 - y_dst;
+        y_src_rel = x_dst;
+    } else if (rot_mode == ROTATION_CW_180) {
+        x_src_rel = slice_w - 1 - x_dst;
+        y_src_rel = slice_h - 1 - y_dst;
+    } else { // ROTATION_NONE
+        x_src_rel = x_dst;
+        y_src_rel = y_dst;
+    }
+
+    int x_src = src_x_offset + x_src_rel;
+    int y_src = src_y_offset + y_src_rel;
+
+    const uint32_t *src_row = reinterpret_cast<const uint32_t *>(d_src + y_src * src_pitch);
+    uint32_t *dst_row = reinterpret_cast<uint32_t *>(d_dst + y_dst * dst_pitch);
+
+    dst_row[x_dst] = src_row[x_src];
+}
+
+cudaError_t cuda_rotate_crop_rgba(
+    const unsigned char *d_src, int src_pitch,
+    int src_x_offset, int src_y_offset,
+    int slice_w, int slice_h,
+    unsigned char *d_dst, int dst_pitch,
+    int dst_w, int dst_h,
+    RotationMode rot_mode)
+{
+    dim3 block(32, 16);
+    dim3 grid((dst_w + block.x - 1) / block.x,
+              (dst_h + block.y - 1) / block.y);
+
+    rotate_crop_kernel<<<grid, block>>>(
+        d_src, src_pitch,
+        src_x_offset, src_y_offset,
+        slice_w, slice_h,
+        d_dst, dst_pitch,
+        dst_w, dst_h,
+        rot_mode);
+
+    return cudaGetLastError();
 }

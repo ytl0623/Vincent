@@ -525,9 +525,9 @@ NvDrmRenderer::NvDrmRenderer(const char *name, uint32_t w, uint32_t h,
       }
 
       // Jetson 可能同時存在 render-only 與真正負責顯示的 DRM card。
-      // 固定雙螢幕模式只接受至少有兩個 connected connector 的 card。
-      if (drm_res_info->count_crtcs < 2 ||
-          countConnectedConnectors(drm_fd, drm_res_info) < 2) {
+      // 只接受至少有一個 connected connector 與 CRTC 的 card。
+      if (drm_res_info->count_crtcs < 1 ||
+          countConnectedConnectors(drm_fd, drm_res_info) < 1) {
         drmModeFreeResources(drm_res_info);
         drm_res_info = NULL;
         close(drm_fd);
@@ -698,13 +698,21 @@ NvDrmRenderer::NvDrmRenderer(const char *name, uint32_t w, uint32_t h,
     // configureDrmOutputSize() 指定的單片面板 mode，確保 DRM plane 只裁切、
     // 不縮放。single 模式同樣會指定完整 framebuffer 的尺寸。
     if (g_output_width && g_output_height) {
+      int best_refresh = 0;
       for (int i = 0; i < drm_conn_info->count_modes; ++i) {
         drmModeModeInfoPtr current_mode = &(drm_conn_info)->modes[i];
         if (current_mode->hdisplay == g_output_width &&
             current_mode->vdisplay == g_output_height) {
-          mode = current_mode;
-          if (current_mode->type & DRM_MODE_TYPE_PREFERRED)
+          // 優先挑選 120Hz 模式；若無則挑選符合解析度中最高刷新率
+          if (current_mode->vrefresh == 120) {
+            mode = current_mode;
+            best_refresh = 120;
             break;
+          }
+          if (current_mode->vrefresh > best_refresh) {
+            best_refresh = current_mode->vrefresh;
+            mode = current_mode;
+          }
         }
       }
     } else {
@@ -722,6 +730,14 @@ NvDrmRenderer::NvDrmRenderer(const char *name, uint32_t w, uint32_t h,
       COMP_ERROR_MSG("Connector " << drm_conn_id << " has no exact "
                      << g_output_width << "x" << g_output_height
                      << " mode; refusing DRM scaling");
+      cerr << "[DRM 支援模式列表] Connector " << drm_conn_id << " 目前支援的 Modes ("
+           << drm_conn_info->count_modes << " 個):" << endl;
+      for (int m = 0; m < drm_conn_info->count_modes; ++m) {
+        cerr << "  -> Mode [" << m << "]: "
+             << drm_conn_info->modes[m].hdisplay << "x"
+             << drm_conn_info->modes[m].vdisplay << " @"
+             << drm_conn_info->modes[m].vrefresh << "Hz" << endl;
+      }
       goto error;
     }
     NvDrmFB fb;
@@ -732,6 +748,8 @@ NvDrmRenderer::NvDrmRenderer(const char *name, uint32_t w, uint32_t h,
                      << " on CRTC " << drm_crtc_id);
       goto error;
     }
+    cout << "[DRM] 已成功套用 CRTC Mode: " << mode->hdisplay << "x" << mode->vdisplay
+         << " @" << mode->vrefresh << "Hz" << endl;
   }
   
   setFPS(30);
