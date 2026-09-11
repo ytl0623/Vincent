@@ -1,7 +1,0 @@
-panel_width,1092,,,,,,
-panel_height,360,,,,,,
-demura_levels,24,32,64,96,128,192,224
-demura_bmp_folder_path,/home/vincent/VincentZhu/Gen_fake_bmp/1092_360_RGBW,,,,,,
-demura_file_name_header,R,G,B,W,,,
-file_ext,.bmp,,,,,,
-dg_csv_path,/home/vincent/VincentZhu/CDMC/performance_test/video_GPU_cal_DP_module/Bezior_Test_1643.csv,,,,,,
