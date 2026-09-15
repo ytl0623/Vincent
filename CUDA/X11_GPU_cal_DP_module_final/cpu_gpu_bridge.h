@@ -11,5 +11,7 @@ using namespace std;
 void init_process(const char *config_path);
 void deinit_process();
 void gpucal_process(CUeglFrame eglFrame, void ** usrptr);
+void set_cdmc_enable(bool enable);
+bool get_cdmc_enable();
 
 #endif
