@@ -132,6 +132,7 @@ void init_process(const char *config_path) {
         }
         else {
             cout << "[Error] DG 模組初始化異常!"<< endl;
+            dg_module.reset();
         }
     }
 
@@ -142,6 +143,7 @@ void init_process(const char *config_path) {
         }
         else {
             cout << "[Error] CDMC 模組初始化異常!"<< endl;
+            cdmc_module.reset();
         }
     } 
     if (g_config.enable_dmc) {
@@ -151,6 +153,7 @@ void init_process(const char *config_path) {
         }
         else {
             cout << "[Error] DMC 模組初始化異常!"<< endl;
+            dmc_module.reset();
         }
     }
 
@@ -173,16 +176,20 @@ void gpucal_process(CUeglFrame eglFrame, void **usrptr) {
     //dg_module->process(d_frame, pitch);
     
     if (do_cdmc) {
-        if (g_config.enable_dg) {
+        if (g_config.enable_dg && dg_module) {
             dg_module->process(d_frame, pitch);
         }
-        cdmc_module->process(d_frame, pitch); 
+        if (cdmc_module) {
+            cdmc_module->process(d_frame, pitch); 
+        }
     }
     else if(do_dmc){
-    	if (g_config.enable_dg) {
+    	if (g_config.enable_dg && dg_module) {
             dg_module->process(d_frame, pitch);
         }
-        dmc_module->process(d_frame, pitch);
+        if (dmc_module) {
+            dmc_module->process(d_frame, pitch);
+        }
     }
     cuCtxSynchronize();
 }

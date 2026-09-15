@@ -6,9 +6,19 @@
 
 // --- IFilterModule ---
 void IFilterModule::calcGridBlock(const void* kernelFunc) {
-    int minGridSize;
-    cudaOccupancyMaxPotentialBlockSize(&minGridSize, &blockSize, kernelFunc, 0, 0);
-    gridSize = ((panel_w * panel_h) + blockSize - 1) / blockSize;
+    blockSize = 256;
+    int minGridSize = 0;
+    cudaError_t err = cudaOccupancyMaxPotentialBlockSize(&minGridSize, &blockSize, kernelFunc, 0, 0);
+    if (err != cudaSuccess || blockSize <= 0) {
+        blockSize = 256;
+        cudaGetLastError(); // 清除可能產生的錯誤碼 (如 cudaErrorInvalidDeviceFunction)
+    }
+    if (panel_w > 0 && panel_h > 0 && blockSize > 0) {
+        gridSize = ((panel_w * panel_h) + blockSize - 1) / blockSize;
+    } else {
+        gridSize = 1;
+    }
+    printf("[IFilterModule] panel: %dx%d, blockSize: %d, gridSize: %d\n", panel_w, panel_h, blockSize, gridSize);
 }
 
 // --- DgModule ---
@@ -34,7 +44,15 @@ bool DgModule::init(const ConfigData& config) {
 }
 
 void DgModule::process(unsigned char* d_in_frame, int pitch) {
+    if (gridSize <= 0 || blockSize <= 0) {
+        fprintf(stderr, "[DG] 錯誤: 無效的 Grid/Block 配置 (grid=%d, block=%d)\n", gridSize, blockSize);
+        return;
+    }
     dg_cal<<<gridSize, blockSize>>>(d_DG, d_in_frame, pitch, panel_w, panel_h);
+    cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess) {
+        fprintf(stderr, "[DG] Kernel 啟動失敗: %s\n", cudaGetErrorString(err));
+    }
 }
 
 void DgModule::deinit() {
@@ -45,7 +63,6 @@ void DgModule::deinit() {
 bool CdmcModule::init(const ConfigData& config) {
     panel_w = config.panel_width;
     panel_h = config.panel_height;
-
 
     size_t ref_size = panel_w * panel_h * DEMURA_COLORS * DEMURA_LEVELS * sizeof(unsigned char);
     cudaMalloc(&d_ref_R, ref_size);
@@ -63,14 +80,21 @@ bool CdmcModule::init(const ConfigData& config) {
             snprintf(filename, MAX_STR_LEN, "%s/%s%d%s", config.demura_bmp_folder_path, config.demura_file_name_header[i], config.demura_levels[j], config.file_ext);
             char header = config.demura_file_name_header[i][0];
 
+            int ret = 0;
             if (header == 'r' || header == 'R') {
-                read_bmp(filename, h_ref_R + memidx, panel_w, panel_h);
+                ret = read_bmp(filename, h_ref_R + memidx, panel_w, panel_h);
             } else if (header == 'g' || header == 'G') {
-                read_bmp(filename, h_ref_G + memidx, panel_w, panel_h);
+                ret = read_bmp(filename, h_ref_G + memidx, panel_w, panel_h);
             } else if (header == 'b' || header == 'B') {
-                read_bmp(filename, h_ref_B + memidx, panel_w, panel_h);
+                ret = read_bmp(filename, h_ref_B + memidx, panel_w, panel_h);
             } else {
                 printf("CDMC file header error!\n");
+                free(h_ref_R); free(h_ref_G); free(h_ref_B);
+                return false;
+            }
+            if (ret != 0) {
+                printf("CDMC read_bmp failed: %s\n", filename);
+                free(h_ref_R); free(h_ref_G); free(h_ref_B);
                 return false;
             }
             memidx += (panel_w * panel_h * DEMURA_COLORS * sizeof(unsigned char));
@@ -88,7 +112,15 @@ bool CdmcModule::init(const ConfigData& config) {
 }
 
 void CdmcModule::process(unsigned char* d_in_frame, int pitch) {
+    if (gridSize <= 0 || blockSize <= 0) {
+        fprintf(stderr, "[CDMC] 錯誤: 無效的 Grid/Block 配置 (grid=%d, block=%d)\n", gridSize, blockSize);
+        return;
+    }
     cdmc_cal<<<gridSize, blockSize>>>(d_ref_R, d_ref_G, d_ref_B, d_in_frame, pitch, panel_w, panel_h);
+    cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess) {
+        fprintf(stderr, "[CDMC] Kernel 啟動失敗: %s\n", cudaGetErrorString(err));
+    }
 }
 
 void CdmcModule::deinit() {
@@ -102,11 +134,9 @@ bool DmcModule::init(const ConfigData& config) {
     panel_w = config.panel_width;
     panel_h = config.panel_height;
 
-
     size_t ref_size = panel_w * panel_h * DEMURA_COLORS * DEMURA_LEVELS * sizeof(unsigned char);
     cudaMalloc(&d_ref_W, ref_size);
     unsigned char *h_ref_W = (unsigned char *)malloc(ref_size);
-
 
     long memidx = 0;
     char filename[MAX_STR_LEN];
@@ -117,6 +147,7 @@ bool DmcModule::init(const ConfigData& config) {
                 read_bmp(filename, h_ref_W + memidx, panel_w, panel_h);
             } else {
                 printf("DMC file header error!\n");
+                free(h_ref_W);
                 return false;
             }
 
@@ -132,7 +163,15 @@ bool DmcModule::init(const ConfigData& config) {
 }
 
 void DmcModule::process(unsigned char* d_in_frame, int pitch) {
+    if (gridSize <= 0 || blockSize <= 0) {
+        fprintf(stderr, "[DMC] 錯誤: 無效的 Grid/Block 配置 (grid=%d, block=%d)\n", gridSize, blockSize);
+        return;
+    }
     dmc_cal<<<gridSize, blockSize>>>(d_ref_W, d_in_frame, pitch, panel_w, panel_h);
+    cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess) {
+        fprintf(stderr, "[DMC] Kernel 啟動失敗: %s\n", cudaGetErrorString(err));
+    }
 }
 
 void DmcModule::deinit() {

@@ -53,6 +53,11 @@ struct drm_output_t {
     NvDrmRenderer *renderer;
     int render_fd[RENDER_BUFFERS_PER_OUTPUT];
     int next_initial_buffer;
+    int source_x;
+    int source_y;
+    int slice_w;
+    int slice_h;
+    RotationMode rot_mode;
 };
 
 struct context_t {
@@ -169,7 +174,11 @@ static GstFlowReturn new_sample_callback(GstAppSink *appsink, gpointer data) {
             //gpu_process(eglFrame, NULL, CDMC_swi);
             //gpu_process(eglFrame, ctx->panel_width, ctx->panel_height, NULL, CDMC_swi);
             gpucal_process(eglFrame, NULL);
-            cudaDeviceSynchronize(); 
+            cudaError_t sync_err = cudaDeviceSynchronize(); 
+            if (sync_err != cudaSuccess) {
+                cerr << "[錯誤] gpucal_process 執行失敗: " << cudaGetErrorString(sync_err) << endl;
+                cudaGetLastError(); // 清除殘留錯誤，避免污染後續旋轉裁切流程
+            }
 
             auto t_cuda_end = std::chrono::high_resolution_clock::now();
 
@@ -194,10 +203,6 @@ static GstFlowReturn new_sample_callback(GstAppSink *appsink, gpointer data) {
                 g_trigger_dump = 0; 
             }
 
-            // 橫向 2W x 1H：左半部送往 output 0 (上片, CW 90°)，右半部送往 output 1 (下片, CW 270°)
-            int slice_w = ctx->canvas_width / ctx->output_count;
-            int slice_h = ctx->canvas_height;
-
             for (int output_index = 0; output_index < ctx->output_count; ++output_index) {
                 drm_output_t &output = ctx->outputs[output_index];
                 int active_render_fd;
@@ -208,19 +213,15 @@ static GstFlowReturn new_sample_callback(GstAppSink *appsink, gpointer data) {
                     active_render_fd = output.renderer->dequeBuffer();
                 }
 
-                int source_x = output_index * slice_w;
-                int source_y = 0;
-                RotationMode rot_mode = (output_index == 0) ? ROTATION_CW_90 : ROTATION_CW_270;
-
                 if (!copy_and_rotate_cuda_region_to_drm_buffer(
                         eglFrame,
-                        source_x,
-                        source_y,
-                        slice_w,
-                        slice_h,
+                        output.source_x,
+                        output.source_y,
+                        output.slice_w,
+                        output.slice_h,
                         ctx->output_width,
                         ctx->output_height,
-                        rot_mode,
+                        output.rot_mode,
                         active_render_fd)) {
                     cerr << "[錯誤] 無法擷取並旋轉補償後畫面的區域給 DRM output "
                          << output_index << endl;
@@ -296,18 +297,89 @@ int main(int argc, char *argv[]) {
     ctx.canvas_width = config.panel_width;
     ctx.canvas_height = config.panel_height;
 
-    // 橫向 2W x 1H 雙螢幕模式：
-    // 大桌面為 1320x1036，左半部 (660x1036) 順時針轉 90 度輸出至 output 0 (上片: 1036x660)
-    // 右半部 (660x1036) 順時針轉 270 度輸出至 output 1 (下片: 1036x660)
-    ctx.output_count = 2;
+    if (ctx.canvas_width == 1036 && ctx.canvas_height == 660) {
+        // 單螢幕模式：1036x660 (不旋轉)
+        ctx.output_count = 1;
+        ctx.output_width = 1036;
+        ctx.output_height = 660;
 
-    if ((ctx.canvas_width % 2) != 0) {
-        cerr << "[錯誤] 2W x 1H 模式的 canvas_width 必須能被 2 整除" << endl;
-        return -1;
+        ctx.outputs[0].source_x = 0;
+        ctx.outputs[0].source_y = 0;
+        ctx.outputs[0].slice_w = 1036;
+        ctx.outputs[0].slice_h = 660;
+        ctx.outputs[0].rot_mode = ROTATION_NONE;
+
+        cout << "[模式] 單螢幕模式 (1036x660, 不旋轉)：Xorg Dummy 桌面 (" << ctx.canvas_width << "x" << ctx.canvas_height
+             << ") @ 120Hz -> CUDA 補償 -> DRM 單輸出 (不旋轉, "
+             << ctx.output_width << "x" << ctx.output_height << ") @ 120Hz" << endl;
+    } else if (ctx.canvas_width == 1320 && ctx.canvas_height == 1036) {
+        // 橫向 2W x 1H 雙螢幕模式：
+        // 大桌面為 1320x1036，左半部 (660x1036) 順時針轉 90 度輸出至 output 0 (上片: 1036x660)
+        // 右半部 (660x1036) 順時針轉 270 度輸出至 output 1 (下片: 1036x660)
+        ctx.output_count = 2;
+        ctx.output_width = 1036;
+        ctx.output_height = 660;
+
+        int slice_w = ctx.canvas_width / 2; // 660
+        int slice_h = ctx.canvas_height;     // 1036
+
+        ctx.outputs[0].source_x = 0;
+        ctx.outputs[0].source_y = 0;
+        ctx.outputs[0].slice_w = slice_w;
+        ctx.outputs[0].slice_h = slice_h;
+        ctx.outputs[0].rot_mode = ROTATION_CW_90;
+
+        ctx.outputs[1].source_x = slice_w;
+        ctx.outputs[1].source_y = 0;
+        ctx.outputs[1].slice_w = slice_w;
+        ctx.outputs[1].slice_h = slice_h;
+        ctx.outputs[1].rot_mode = ROTATION_CW_270;
+
+        cout << "[模式] 橫向 2W x 1H 雙螢幕模式 (1320x1036, 旋轉)：Xorg Dummy 桌面 (" << ctx.canvas_width << "x" << ctx.canvas_height
+             << ") @ 120Hz -> CUDA 補償 -> CUDA 切片旋轉 (上片 CW 90°, 下片 CW 270°) -> DRM 雙輸出 ("
+             << ctx.output_width << "x" << ctx.output_height << ") @ 120Hz" << endl;
+    } else {
+        // 通用降級邏輯 (Fallback)
+        if ((ctx.canvas_width % 2) == 0 && ctx.canvas_width > ctx.canvas_height) {
+            ctx.output_count = 2;
+            ctx.output_width = ctx.canvas_height;
+            ctx.output_height = ctx.canvas_width / 2;
+
+            int slice_w = ctx.canvas_width / 2;
+            int slice_h = ctx.canvas_height;
+
+            ctx.outputs[0].source_x = 0;
+            ctx.outputs[0].source_y = 0;
+            ctx.outputs[0].slice_w = slice_w;
+            ctx.outputs[0].slice_h = slice_h;
+            ctx.outputs[0].rot_mode = ROTATION_CW_90;
+
+            ctx.outputs[1].source_x = slice_w;
+            ctx.outputs[1].source_y = 0;
+            ctx.outputs[1].slice_w = slice_w;
+            ctx.outputs[1].slice_h = slice_h;
+            ctx.outputs[1].rot_mode = ROTATION_CW_270;
+
+            cout << "[模式] 通用 2W x 1H 雙螢幕模式 (" << ctx.canvas_width << "x" << ctx.canvas_height << ", 旋轉)："
+                 << "Xorg Dummy 桌面 -> CUDA 補償 -> CUDA 切片旋轉 (上片 CW 90°, 下片 CW 270°) -> DRM 雙輸出 ("
+                 << ctx.output_width << "x" << ctx.output_height << ") @ 120Hz" << endl;
+        } else {
+            ctx.output_count = 1;
+            ctx.output_width = ctx.canvas_width;
+            ctx.output_height = ctx.canvas_height;
+
+            ctx.outputs[0].source_x = 0;
+            ctx.outputs[0].source_y = 0;
+            ctx.outputs[0].slice_w = ctx.canvas_width;
+            ctx.outputs[0].slice_h = ctx.canvas_height;
+            ctx.outputs[0].rot_mode = ROTATION_NONE;
+
+            cout << "[模式] 通用單螢幕模式 (" << ctx.canvas_width << "x" << ctx.canvas_height << ", 不旋轉)："
+                 << "Xorg Dummy 桌面 -> CUDA 補償 -> DRM 單輸出 (不旋轉, "
+                 << ctx.output_width << "x" << ctx.output_height << ") @ 120Hz" << endl;
+        }
     }
 
-    ctx.output_width = ctx.canvas_height;       // 1036
-    ctx.output_height = ctx.canvas_width / 2;    // 660
     configureDrmOutputSize(ctx.output_width, ctx.output_height);
 
 
@@ -367,9 +439,6 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    cout << "[模式] 橫向 2W x 1H 雙螢幕模式：Xorg Dummy 桌面 (" << ctx.canvas_width << "x" << ctx.canvas_height
-         << ") @ 120Hz -> CUDA 補償 -> CUDA 切片旋轉 (上片 CW 90°, 下片 CW 270°) -> DRM 雙輸出 ("
-         << ctx.output_width << "x" << ctx.output_height << ") @ 120Hz" << endl;
     
     // 固定的 GStreamer 管線：抓取背景虛擬桌面 DISPLAY=:1 (120 FPS)
     gchar *pipeline_str = g_strdup_printf(
