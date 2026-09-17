@@ -9,6 +9,8 @@ TEXT = "#f4f6f8"
 MUTED = "#9ca5b1"
 BORDER = "#343b47"
 ACCENT = "#d9dde3"
+WHITE = "#ffffff"
+
 
 
 class MarkedSlider(tk.Frame):
@@ -91,13 +93,50 @@ class MarkedSlider(tk.Frame):
         if self.command: self.command(self._val)
 
 
+class Tooltip:
+    def __init__(self, widget, text):
+        self.widget = widget
+        self.text = text
+        self.tip = None
+        self.widget.bind("<Enter>", self.enter, add="+")
+        self.widget.bind("<Leave>", self.leave, add="+")
+        self.widget.bind("<ButtonPress>", self.leave, add="+")
+
+    def enter(self, event=None):
+        if self.tip or not self.text:
+            return
+        x = max(10, self.widget.winfo_rootx() + (self.widget.winfo_width() // 2) - 30)
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+        if y + 30 > self.widget.winfo_screenheight():
+            y = self.widget.winfo_rooty() - 30
+        self.tip = tw = tk.Toplevel(self.widget)
+        tw.wm_overrideredirect(True)
+        tw.wm_geometry(f"+{x}+{y}")
+        tw.attributes("-topmost", True)
+        lbl = tk.Label(tw, text=self.text, bg="#1b1f27", fg="#f4f6f8",
+                       font=("TkDefaultFont", 8), relief=tk.SOLID, bd=1,
+                       highlightbackground="#343b47", highlightthickness=1,
+                       padx=6, pady=3)
+        lbl.pack()
+
+    def leave(self, event=None):
+        if self.tip:
+            try:
+                self.tip.destroy()
+            except Exception:
+                pass
+            self.tip = None
+
+
 class FullScreenApp:
+
     def __init__(self, root):
         self.root = root
         self.root.title("白光灰階亮度檢視器")
         self.root.attributes("-fullscreen", True)
         self.root.configure(bg="#ffffff")
-        self.root.bind("<Escape>", lambda e: self.root.quit())
+        self.root.bind("<Escape>", lambda e: self.on_close())
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.bind("<F11>", self.toggle_fullscreen)
         self.root.bind("<Control_L>", self.toggle_panel)
         self.root.bind("<Control_R>", self.toggle_panel)
@@ -105,6 +144,10 @@ class FullScreenApp:
         self.root.bind("<Next>", lambda e: self.step_special_gray(1))
         self.root.bind("<bracketleft>", lambda e: self.step_special_gray(-1))
         self.root.bind("<bracketright>", lambda e: self.step_special_gray(1))
+
+        self.root.bind("<Button-1>", self.on_bg_click)
+        self.root.bind("<Double-Button-1>", self.on_bg_click)
+        self.root.bind("<Button-3>", self.on_bg_right_click)
 
         self._updating = False
         self.is_panel_visible = True
@@ -119,9 +162,9 @@ class FullScreenApp:
 
     def _button(self, parent, text, command):
         return tk.Button(parent, text=text, command=command, bg="#2b313c", fg=TEXT,
-                         activebackground="#424a57", activeforeground=TEXT,
-                         relief=tk.FLAT, bd=0, cursor="hand2",
-                         font=("TkDefaultFont", 9, "bold"), padx=7, pady=5)
+                          activebackground="#424a57", activeforeground=TEXT,
+                          relief=tk.FLAT, bd=0, cursor="hand2",
+                          font=("TkDefaultFont", 9, "bold"), padx=7, pady=5)
 
     def _build_panel(self):
         self.control_frame = tk.Frame(self.root, bg=PANEL,
@@ -134,9 +177,30 @@ class FullScreenApp:
         title = tk.Label(header, text="WHITE / GRAY  CONTROL", bg="#20252e", fg=TEXT,
                          font=("TkDefaultFont", 12, "bold"), anchor="w")
         title.pack(side=tk.LEFT, padx=16)
-        hint = tk.Label(header, text="Ctrl：顯示/隱藏　[ ]：切換", bg="#20252e", fg=MUTED,
+
+        btn_close = tk.Button(header, text="✕", command=self.on_close,
+                              bg="#20252e", fg=MUTED, activebackground="#e81123",
+                              activeforeground=WHITE, relief=tk.FLAT, bd=0,
+                              cursor="hand2", font=("Segoe UI", 10, "bold"),
+                              width=3, height=1)
+        btn_close.pack(side=tk.RIGHT, padx=(2, 10), pady=11)
+        btn_close.bind("<Enter>", lambda e: btn_close.config(bg="#e81123", fg=WHITE))
+        btn_close.bind("<Leave>", lambda e: btn_close.config(bg="#20252e", fg=MUTED))
+        Tooltip(btn_close, "關閉 (Esc)")
+
+        btn_hide = tk.Button(header, text="─", command=self.hide_panel,
+                             bg="#20252e", fg=MUTED, activebackground="#353c48",
+                             activeforeground=WHITE, relief=tk.FLAT, bd=0,
+                             cursor="hand2", font=("Segoe UI", 10, "bold"),
+                             width=3, height=1)
+        btn_hide.pack(side=tk.RIGHT, padx=(0, 2), pady=11)
+        btn_hide.bind("<Enter>", lambda e: btn_hide.config(bg="#353c48", fg=WHITE))
+        btn_hide.bind("<Leave>", lambda e: btn_hide.config(bg="#20252e", fg=MUTED))
+        Tooltip(btn_hide, "隱藏面板 (點擊螢幕任意處或按 Ctrl 重新顯示)")
+
+        hint = tk.Label(header, text="點擊螢幕/Ctrl：顯示面版", bg="#20252e", fg=MUTED,
                         font=("TkDefaultFont", 8))
-        hint.pack(side=tk.RIGHT, padx=14)
+        hint.pack(side=tk.RIGHT, padx=(0, 10))
         for w in (header, title, hint):
             w.bind("<ButtonPress-1>", self.on_drag_start)
             w.bind("<B1-Motion>", self.on_drag_motion)
@@ -199,6 +263,29 @@ class FullScreenApp:
                                      width=self.panel_w, height=self.panel_h)
             self.control_frame.lift()
         self.is_panel_visible = not self.is_panel_visible
+
+    def show_panel(self):
+        if not self.is_panel_visible:
+            self.toggle_panel()
+        self.control_frame.lift()
+
+    def hide_panel(self):
+        if self.is_panel_visible:
+            self.toggle_panel()
+
+    def on_bg_click(self, event=None):
+        if not self.is_panel_visible:
+            self.show_panel()
+            return "break"
+
+    def on_bg_right_click(self, event=None):
+        if event and str(event.widget).startswith(str(self.control_frame)):
+            return
+        self.toggle_panel()
+        return "break"
+
+    def on_close(self):
+        self.root.destroy()
 
     def toggle_fullscreen(self, event=None):
         self.root.attributes("-fullscreen", not self.root.attributes("-fullscreen"))
