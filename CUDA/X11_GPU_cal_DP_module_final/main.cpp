@@ -297,21 +297,20 @@ int main(int argc, char *argv[]) {
     ctx.canvas_width = config.panel_width;
     ctx.canvas_height = config.panel_height;
 
-    if (ctx.canvas_width == 1036 && ctx.canvas_height == 660) {
-        // 單螢幕模式：1036x660 (不旋轉)
+    if ((ctx.canvas_width == 1036 && ctx.canvas_height == 660) ||
+        (ctx.canvas_width == 1920 && ctx.canvas_height == 1080)) {
+        // 單螢幕模式：不旋轉
         ctx.output_count = 1;
-        ctx.output_width = 1036;
-        ctx.output_height = 660;
-
+        ctx.output_width = ctx.canvas_width;
+        ctx.output_height = ctx.canvas_height;
         ctx.outputs[0].source_x = 0;
         ctx.outputs[0].source_y = 0;
-        ctx.outputs[0].slice_w = 1036;
-        ctx.outputs[0].slice_h = 660;
+        ctx.outputs[0].slice_w = ctx.canvas_width;
+        ctx.outputs[0].slice_h = ctx.canvas_height;
         ctx.outputs[0].rot_mode = ROTATION_NONE;
 
-        cout << "[模式] 單螢幕模式 (1036x660, 不旋轉)：Xorg Dummy 桌面 (" << ctx.canvas_width << "x" << ctx.canvas_height
-             << ") @ 120Hz -> CUDA 補償 -> DRM 單輸出 (不旋轉, "
-             << ctx.output_width << "x" << ctx.output_height << ") @ 120Hz" << endl;
+        cout << "[模式] 單螢幕模式 (" << ctx.canvas_width << "x" << ctx.canvas_height
+             << ", 不旋轉)：Xorg Dummy 桌面 @ 120Hz -> CUDA 補償 -> DRM 單輸出 @ 120Hz" << endl;
     } else if (ctx.canvas_width == 1320 && ctx.canvas_height == 1036) {
         // 橫向 2W x 1H 雙螢幕模式：
         // 大桌面為 1320x1036，左半部 (660x1036) 順時針轉 90 度輸出至 output 0 (上片: 1036x660)
