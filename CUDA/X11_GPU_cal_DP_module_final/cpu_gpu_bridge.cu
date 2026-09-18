@@ -168,9 +168,9 @@ void gpucal_process(CUeglFrame eglFrame, void **usrptr) {
 
     // 讀取 GPIO 即時狀態
     // bool do_dmc = (dmc_swi && gpiod_line_get_value(dmc_swi) > 0);
-    // bool do_cdmc = (cdmc_swi && gpiod_line_get_value(cdmc_swi) > 0);
+    bool do_cdmc = (cdmc_swi && gpiod_line_get_value(cdmc_swi) > 0);
     bool do_dmc = 0;
-    bool do_cdmc = g_do_cdmc.load();
+    // bool do_cdmc = g_do_cdmc.load();
 
     // 模組化管線執行
     //dg_module->process(d_frame, pitch);
