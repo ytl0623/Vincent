@@ -95,22 +95,138 @@ __global__ void cdmc_cal(unsigned char *d_R, unsigned char *d_G, unsigned char *
         
         int sub_pixel_sum_R = 0, sub_pixel_sum_G = 0, sub_pixel_sum_B = 0;
 
-        sub_pixel_sum_R += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_R, w, h); 
-        sub_pixel_sum_R += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_R, w, h); 
-        sub_pixel_sum_R += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_R, w, h); 
+        // // Method 0(Original)
+        // sub_pixel_sum_R += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_R, w, h); 
+        // sub_pixel_sum_R += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_R, w, h); 
+        // sub_pixel_sum_R += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_R, w, h); 
         
-        sub_pixel_sum_G += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_G, w, h); 
-        sub_pixel_sum_G += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_G, w, h); 
-        sub_pixel_sum_G += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_G, w, h); 
+        // sub_pixel_sum_G += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_G, w, h); 
+        // sub_pixel_sum_G += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_G, w, h); 
+        // sub_pixel_sum_G += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_G, w, h); 
         
-        sub_pixel_sum_B += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_B, w, h); 
-        sub_pixel_sum_B += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_B, w, h); 
-        sub_pixel_sum_B += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_B, w, h); 
+        // sub_pixel_sum_B += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_B, w, h); 
+        // sub_pixel_sum_B += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_B, w, h); 
+        // sub_pixel_sum_B += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_B, w, h); 
         
-        in_frame[frame_pixel_idx+FRAME_R] = (sub_pixel_sum_R < 0) ? 0 : (sub_pixel_sum_R > 255) ? 255 : (unsigned char)sub_pixel_sum_R;
-        in_frame[frame_pixel_idx+FRAME_G] = (sub_pixel_sum_G < 0) ? 0 : (sub_pixel_sum_G > 255) ? 255 : (unsigned char)sub_pixel_sum_G;
-        in_frame[frame_pixel_idx+FRAME_B] = (sub_pixel_sum_B < 0) ? 0 : (sub_pixel_sum_B > 255) ? 255 : (unsigned char)sub_pixel_sum_B;
+        // in_frame[frame_pixel_idx+FRAME_R] = (sub_pixel_sum_R < 0) ? 0 : (sub_pixel_sum_R > 255) ? 255 : (unsigned char)sub_pixel_sum_R;
+        // in_frame[frame_pixel_idx+FRAME_G] = (sub_pixel_sum_G < 0) ? 0 : (sub_pixel_sum_G > 255) ? 255 : (unsigned char)sub_pixel_sum_G;
+        // in_frame[frame_pixel_idx+FRAME_B] = (sub_pixel_sum_B < 0) ? 0 : (sub_pixel_sum_B > 255) ? 255 : (unsigned char)sub_pixel_sum_B;
+        // //in_frame[frame_pixel_idx+FRAME_A] = 0;
+
+
+        // Method 1(Gamma)
+        // Get R, G, B compensation value
+        float tR[3];
+        tR[0] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_R, w, h); 
+        tR[1] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_R, w, h); 
+        tR[2] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_R, w, h); 
+        float tG[3];
+        tG[0] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_G, w, h); 
+        tG[1] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_G, w, h); 
+        tG[2] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_G, w, h); 
+        float tB[3];
+        tB[0] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_B, w, h); 
+        tB[1] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_B, w, h); 
+        tB[2] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_B, w, h); 
+        
+        //Gray to Lum
+        float tGamma = 2.2f;
+        // R
+        float tR_Lum = 0;
+        tR_Lum += pow(tR[0] / 255.0f, tGamma);
+        tR_Lum += pow(tR[1] / 255.0f, tGamma);
+        tR_Lum += pow(tR[2] / 255.0f, tGamma);
+        float tG_Lum = 0;
+        tG_Lum += pow(tG[0] / 255.0f, tGamma);
+        tG_Lum += pow(tG[1] / 255.0f, tGamma);
+        tG_Lum += pow(tG[2] / 255.0f, tGamma);
+        float tB_Lum = 0;
+        tB_Lum += pow(tB[0] / 255.0f, tGamma);
+        tB_Lum += pow(tB[1] / 255.0f, tGamma);
+        tB_Lum += pow(tB[2] / 255.0f, tGamma);
+
+        float tIvtGma = 1.0f / tGamma;
+        float tR_Rslt = pow(tR_Lum, tIvtGma) * 255.0f;
+        float tG_Rslt = pow(tG_Lum, tIvtGma) * 255.0f;
+        float tB_Rslt = pow(tB_Lum, tIvtGma) * 255.0f;
+
+        tR_Rslt += 0.5f;
+        tG_Rslt += 0.5f;
+        tB_Rslt += 0.5f;
+
+        in_frame[frame_pixel_idx+FRAME_R] = (tR_Rslt < 0) ? 0 : (tR_Rslt > 255) ? 255 : (unsigned char)tR_Rslt;
+        in_frame[frame_pixel_idx+FRAME_G] = (tG_Rslt < 0) ? 0 : (tG_Rslt > 255) ? 255 : (unsigned char)tG_Rslt;
+        in_frame[frame_pixel_idx+FRAME_B] = (tB_Rslt < 0) ? 0 : (tB_Rslt > 255) ? 255 : (unsigned char)tB_Rslt;
         //in_frame[frame_pixel_idx+FRAME_A] = 0;
+
+
+        // // Method 2(Gamma Left/Right)
+        // if(x < w / 2) {
+        //     sub_pixel_sum_R += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_R, w, h); 
+        //     sub_pixel_sum_R += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_R, w, h); 
+        //     sub_pixel_sum_R += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_R, w, h); 
+            
+        //     sub_pixel_sum_G += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_G, w, h); 
+        //     sub_pixel_sum_G += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_G, w, h); 
+        //     sub_pixel_sum_G += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_G, w, h); 
+            
+        //     sub_pixel_sum_B += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_B, w, h); 
+        //     sub_pixel_sum_B += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_B, w, h); 
+        //     sub_pixel_sum_B += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_B, w, h); 
+            
+        //     in_frame[frame_pixel_idx+FRAME_R] = (sub_pixel_sum_R < 0) ? 0 : (sub_pixel_sum_R > 255) ? 255 : (unsigned char)sub_pixel_sum_R;
+        //     in_frame[frame_pixel_idx+FRAME_G] = (sub_pixel_sum_G < 0) ? 0 : (sub_pixel_sum_G > 255) ? 255 : (unsigned char)sub_pixel_sum_G;
+        //     in_frame[frame_pixel_idx+FRAME_B] = (sub_pixel_sum_B < 0) ? 0 : (sub_pixel_sum_B > 255) ? 255 : (unsigned char)sub_pixel_sum_B;
+        //     //in_frame[frame_pixel_idx+FRAME_A] = 0;
+        // }
+        // else {
+        //     // Get R, G, B compensation value
+        //     float tR[3];
+        //     tR[0] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_R, w, h); 
+        //     tR[1] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_R, w, h); 
+        //     tR[2] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_R, w, h); 
+        //     float tG[3];
+        //     tG[0] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_G, w, h); 
+        //     tG[1] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_G, w, h); 
+        //     tG[2] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_G, w, h); 
+        //     float tB[3];
+        //     tB[0] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_B, w, h); 
+        //     tB[1] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_G], REF_G, ref_pixel_idx+REF_B, w, h); 
+        //     tB[2] = pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_B], REF_B, ref_pixel_idx+REF_B, w, h); 
+            
+        //     //Gray to Lum
+        //     float tGamma = 2.2f;
+        //     // R
+        //     float tR_Lum = 0;
+        //     tR_Lum += pow(tR[0] / 255.0f, tGamma);
+        //     tR_Lum += pow(tR[1] / 255.0f, tGamma);
+        //     tR_Lum += pow(tR[2] / 255.0f, tGamma);
+        //     float tG_Lum = 0;
+        //     tG_Lum += pow(tG[0] / 255.0f, tGamma);
+        //     tG_Lum += pow(tG[1] / 255.0f, tGamma);
+        //     tG_Lum += pow(tG[2] / 255.0f, tGamma);
+        //     float tB_Lum = 0;
+        //     tB_Lum += pow(tB[0] / 255.0f, tGamma);
+        //     tB_Lum += pow(tB[1] / 255.0f, tGamma);
+        //     tB_Lum += pow(tB[2] / 255.0f, tGamma);
+
+        //     float tIvtGma = 1.0f / tGamma;
+        //     float tR_Rslt = pow(tR_Lum, tIvtGma) * 255.0f;
+        //     float tG_Rslt = pow(tG_Lum, tIvtGma) * 255.0f;
+        //     float tB_Rslt = pow(tB_Lum, tIvtGma) * 255.0f;
+
+        //     tR_Rslt += 0.5f;
+        //     tG_Rslt += 0.5f;
+        //     tB_Rslt += 0.5f;
+
+        //     in_frame[frame_pixel_idx+FRAME_R] = (tR_Rslt < 0) ? 0 : (tR_Rslt > 255) ? 255 : (unsigned char)tR_Rslt;
+        //     in_frame[frame_pixel_idx+FRAME_G] = (tG_Rslt < 0) ? 0 : (tG_Rslt > 255) ? 255 : (unsigned char)tG_Rslt;
+        //     in_frame[frame_pixel_idx+FRAME_B] = (tB_Rslt < 0) ? 0 : (tB_Rslt > 255) ? 255 : (unsigned char)tB_Rslt;
+        //     //in_frame[frame_pixel_idx+FRAME_A] = 0;
+        // }
+
+
+
     }
 }
 
