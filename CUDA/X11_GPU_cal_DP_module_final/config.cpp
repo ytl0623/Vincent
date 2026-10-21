@@ -53,10 +53,20 @@ int parse_config_csv(const char *filepath, ConfigData *config) {
             char *val = strtok(NULL, ",");
             if (val) copy_string(config->demura_bmp_folder_path, val);
         } else if (strcmp(key, "dg_csv_path") == 0) {
-            char *val = strtok(NULL, ",");
-            if (val) {
-                config->enable_dg=true;
-                copy_string(config->dg_csv_path, val);
+            char *val;
+            while ((val = strtok(NULL, ",")) != NULL && config->dg_count < MAX_DG_PATHS) {
+                char clean_val[MAX_STR_LEN];
+                copy_string(clean_val, val);
+                if (strlen(clean_val) > 0) {
+                    copy_string(config->dg_csv_path[config->dg_count++], clean_val);
+                }
+            }
+            if (config->dg_count > 0) {
+                config->enable_dg = true;
+                printf("[Config] 偵測到 DG 設定 (%d 個路徑):\n", config->dg_count);
+                for (int i = 0; i < config->dg_count; i++) {
+                    printf("  [%d] %s\n", i, config->dg_csv_path[i]);
+                }
             }
         } else if (strcmp(key, "file_ext") == 0) {
             char *val = strtok(NULL, ",");
@@ -76,8 +86,10 @@ int parse_DG_csv(const char *filepath, int *DG){
 
     char line[1024]; 
 
-    fgets(line, sizeof(line), file);
-    fgets(line, sizeof(line), file);
+    if (!fgets(line, sizeof(line), file) || !fgets(line, sizeof(line), file)) {
+        fclose(file);
+        return -1;
+    }
     
     int row=0,column=0;
 
@@ -88,7 +100,7 @@ int parse_DG_csv(const char *filepath, int *DG){
         
         for(int i=1;i<6;i++) ignore = strtok(NULL, ",");
 
-        int index= atoi(strtok(NULL, ","));
+        strtok(NULL, ","); // index
         int r_DG = atoi(strtok(NULL, ","));
         int g_DG = atoi(strtok(NULL, ","));
         int b_DG = atoi(strtok(NULL, ","));

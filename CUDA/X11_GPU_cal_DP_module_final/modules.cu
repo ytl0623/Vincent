@@ -1,5 +1,5 @@
 #include "modules.cuh"
-#include "gpu_cal.cuh" // 存放你原本的 __global__ kernel 宣告
+#include "gpu_cal.cuh" // 存放原本的 __global__ kernel 宣告
 #include "bmp_reader.h"
 #include <cstdio>
 #include <cstdlib>
@@ -22,24 +22,76 @@ void IFilterModule::calcGridBlock(const void* kernelFunc) {
 }
 
 // --- DgModule ---
+DgModule::DgModule() : d_DG(nullptr), d_DG_R(nullptr), is_dual(false), split_x(0) {}
+
+DgModule::~DgModule() {
+    deinit();
+}
+
 bool DgModule::init(const ConfigData& config) {
     panel_w = config.panel_width;
     panel_h = config.panel_height;
     
-    int *h_DG = (int*)malloc(sizeof(int) * DEMURA_COLORS * DG_MAX_LEVELS);
-    if (parse_DG_csv(config.dg_csv_path, h_DG) != 0) {
-        printf("DG file error!\n");
-        free(h_DG);
+    if (config.dg_count <= 0) {
+        printf("[DG] 無可用的 DG 路徑！\n");
         return false;
     }
 
     size_t size = DEMURA_COLORS * DG_MAX_LEVELS * sizeof(int);
+
+    // 1. 載入第 1 片 (Left / Panel 0 或 單片)
+    int *h_DG_L = (int*)malloc(size);
+    if (!h_DG_L) {
+        printf("[DG] Host 記憶體配置失敗 (h_DG_L)！\n");
+        return false;
+    }
+    if (parse_DG_csv(config.dg_csv_path[0], h_DG_L) != 0) {
+        printf("[DG] 解析 DG 檔案失敗: %s\n", config.dg_csv_path[0]);
+        free(h_DG_L);
+        return false;
+    }
+
     cudaMalloc(&d_DG, size);
-    cudaMemcpy(d_DG, h_DG, size, cudaMemcpyHostToDevice);
-    free(h_DG);
+    cudaMemcpy(d_DG, h_DG_L, size, cudaMemcpyHostToDevice);
+    free(h_DG_L);
+    printf("[DG] 已成功載入 Panel 0 (Left) DG: %s\n", config.dg_csv_path[0]);
+
+    // 2. 若有第 2 片 (Right / Panel 1) 且為雙片設定
+    if (config.dg_count >= 2) {
+        int *h_DG_R = (int*)malloc(size);
+        if (!h_DG_R) {
+            printf("[DG] Host 記憶體配置失敗 (h_DG_R)！\n");
+            deinit();
+            return false;
+        }
+        if (parse_DG_csv(config.dg_csv_path[1], h_DG_R) != 0) {
+            printf("[DG] 解析 DG 檔案失敗: %s\n", config.dg_csv_path[1]);
+            free(h_DG_R);
+            deinit();
+            return false;
+        }
+
+        cudaMalloc(&d_DG_R, size);
+        cudaMemcpy(d_DG_R, h_DG_R, size, cudaMemcpyHostToDevice);
+        free(h_DG_R);
+        printf("[DG] 已成功載入 Panel 1 (Right) DG: %s\n", config.dg_csv_path[1]);
+
+        is_dual = true;
+        split_x = panel_w / 2; // 例如 1320 / 2 = 660
+        printf("[DG] 啟用雙片獨立 DG 模式 (split_x = %d)\n", split_x);
+    } else {
+        is_dual = false;
+        d_DG_R = nullptr;
+        split_x = 0;
+        printf("[DG] 啟用單片/全畫面 DG 模式\n");
+    }
 
     // 預先計算並設定 Grid/Block
-    calcGridBlock((const void*)dg_cal);
+    if (is_dual) {
+        calcGridBlock((const void*)dg_cal_dual);
+    } else {
+        calcGridBlock((const void*)dg_cal);
+    }
     return true;
 }
 
@@ -48,7 +100,11 @@ void DgModule::process(unsigned char* d_in_frame, int pitch) {
         fprintf(stderr, "[DG] 錯誤: 無效的 Grid/Block 配置 (grid=%d, block=%d)\n", gridSize, blockSize);
         return;
     }
-    dg_cal<<<gridSize, blockSize>>>(d_DG, d_in_frame, pitch, panel_w, panel_h);
+    if (is_dual && d_DG_R != nullptr) {
+        dg_cal_dual<<<gridSize, blockSize>>>(d_DG, d_DG_R, d_in_frame, pitch, panel_w, panel_h, split_x);
+    } else {
+        dg_cal<<<gridSize, blockSize>>>(d_DG, d_in_frame, pitch, panel_w, panel_h);
+    }
     cudaError_t err = cudaGetLastError();
     if (err != cudaSuccess) {
         fprintf(stderr, "[DG] Kernel 啟動失敗: %s\n", cudaGetErrorString(err));
@@ -56,7 +112,15 @@ void DgModule::process(unsigned char* d_in_frame, int pitch) {
 }
 
 void DgModule::deinit() {
-    if (d_DG) cudaFree(d_DG);
+    if (d_DG) {
+        cudaFree(d_DG);
+        d_DG = nullptr;
+    }
+    if (d_DG_R) {
+        cudaFree(d_DG_R);
+        d_DG_R = nullptr;
+    }
+    is_dual = false;
 }
 
 // --- CdmcModule ---

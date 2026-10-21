@@ -202,7 +202,8 @@ void deinit_process() {
         int fd = open(FIFO_PATH, O_WRONLY | O_NONBLOCK);
         if (fd >= 0) {
             const char* quit_cmd = "quit\n";
-            write(fd, quit_cmd, strlen(quit_cmd));
+            ssize_t ret = write(fd, quit_cmd, strlen(quit_cmd));
+            (void)ret;
             close(fd);
         }
         if (g_fifo_thread.joinable()) {

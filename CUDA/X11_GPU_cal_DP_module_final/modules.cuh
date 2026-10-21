@@ -25,8 +25,13 @@ public:
 // DG 模組
 class DgModule : public IFilterModule {
 private:
-    int* d_DG;
+    int* d_DG;     // Panel 0 (Left) 或單片共用
+    int* d_DG_R;   // Panel 1 (Right)
+    bool is_dual;  // 是否為雙片獨立 DG
+    int split_x;   // 雙片分界 X 座標 (預設 panel_w / 2)
 public:
+    DgModule();
+    ~DgModule();
     bool init(const ConfigData& config) override;
     void process(unsigned char* d_in_frame, int pitch) override;
     void deinit() override;

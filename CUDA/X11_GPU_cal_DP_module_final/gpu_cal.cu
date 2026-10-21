@@ -73,7 +73,31 @@ __global__ void dg_cal(int *DG, unsigned char *in_frame, int pitch, int w, int h
         int frame_pixel_idx = y * pitch + x * 4; //frame_pixel_idx(ARGB)
     
         //float scale = (bit_depth == 10) ? 4 : 16; //4096-?1024 : 4096->256
-        float scale = 16;
+        float scale = 16.0f;
+
+        int R_index = in_frame[frame_pixel_idx+FRAME_R]*4; // 256 -> 1024
+        in_frame[frame_pixel_idx+FRAME_R] = (unsigned char)roundf((float)DG[R_index*DEMURA_COLORS+REF_R]/scale);// 4096 -> 255
+        int G_index = in_frame[frame_pixel_idx+FRAME_G]*4; // 256 -> 1024
+        in_frame[frame_pixel_idx+FRAME_G] = (unsigned char)roundf((float)DG[G_index*DEMURA_COLORS+REF_G]/scale);// 4096 -> 255
+        int B_index = in_frame[frame_pixel_idx+FRAME_B]*4; // 256 -> 1024
+        in_frame[frame_pixel_idx+FRAME_B] = (unsigned char)roundf((float)DG[B_index*DEMURA_COLORS+REF_B]/scale);// 4096 -> 255
+    }
+}
+
+__global__ void dg_cal_dual(const int *DG_L, const int *DG_R, unsigned char *in_frame, int pitch, int w, int h, int split_x) {
+    int thread_idx = threadIdx.x + blockIdx.x * blockDim.x;
+    
+    if (thread_idx < (w * h)) {
+        int x = thread_idx % w;
+        int y = thread_idx / w;
+        int frame_pixel_idx = y * pitch + x * 4; //frame_pixel_idx(ARGB)
+
+        // 雙片模式：左半部 (0 <= x < split_x) 使用 DG_L (Panel 0/上片)
+        //          右半部 (split_x <= x < w) 使用 DG_R (Panel 1/下片)
+        const int *DG = (x < split_x) ? DG_L : DG_R;
+    
+        //float scale = (bit_depth == 10) ? 4 : 16; //4096-?1024 : 4096->256
+        float scale = 16.0f;
 
         int R_index = in_frame[frame_pixel_idx+FRAME_R]*4; // 256 -> 1024
         in_frame[frame_pixel_idx+FRAME_R] = (unsigned char)roundf((float)DG[R_index*DEMURA_COLORS+REF_R]/scale);// 4096 -> 255
@@ -93,7 +117,7 @@ __global__ void cdmc_cal(unsigned char *d_R, unsigned char *d_G, unsigned char *
         int frame_pixel_idx = y * pitch + x * 4; //input frame_pixel_idx(ARGB)
         int ref_pixel_idx = thread_idx * 3; //ref_pixel_idx(RGB)
         
-        int sub_pixel_sum_R = 0, sub_pixel_sum_G = 0, sub_pixel_sum_B = 0;
+        // int sub_pixel_sum_R = 0, sub_pixel_sum_G = 0, sub_pixel_sum_B = 0;
 
         // // Method 0(Original)
         // sub_pixel_sum_R += pixel_level(d_R, d_G, d_B, in_frame[frame_pixel_idx+FRAME_R], REF_R, ref_pixel_idx+REF_R, w, h); 

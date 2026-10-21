@@ -20,6 +20,7 @@ void init_gpu_demura_levels(int* host_levels);
 __global__ void cdmc_cal(unsigned char *d_R, unsigned char *d_G, unsigned char *d_B, unsigned char *in_frame, int pitch, int w, int h);
 __global__ void dmc_cal(unsigned char *d_W, unsigned char *in_frame, int pitch, int w, int h);
 __global__ void dg_cal(int *DG, unsigned char *in_frame, int pitch, int w, int h);
+__global__ void dg_cal_dual(const int *DG_L, const int *DG_R, unsigned char *in_frame, int pitch, int w, int h, int split_x);
 
 enum RotationMode {
     ROTATION_NONE = 0,

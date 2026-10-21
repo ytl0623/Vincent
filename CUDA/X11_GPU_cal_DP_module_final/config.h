@@ -5,6 +5,7 @@
 #define DEMURA_LEVELS 7
 #define DEMURA_COLORS 3
 #define DG_MAX_LEVELS 1024
+#define MAX_DG_PATHS 2
 
 typedef struct {
     int panel_width;
@@ -20,7 +21,8 @@ typedef struct {
     char output_bmp_folder_path[MAX_STR_LEN];
     char file_ext[MAX_STR_LEN];
     
-    char dg_csv_path[MAX_STR_LEN]; // 新增：DG 路徑移入 config
+    char dg_csv_path[MAX_DG_PATHS][MAX_STR_LEN]; // 新增：支援單片 (1 個) 或雙片 (2 個, [0]=Left, [1]=Right)
+    int dg_count;                                 // 實際解析之 DG 路徑數量
 
     // 功能啟動標記 (由解析函數自動判斷)
     bool enable_cdmc; // 如果 header 包含 r, g, b
