@@ -74,6 +74,10 @@ int parse_config_csv(const char *filepath, ConfigData *config) {
         }
     }
     fclose(file);
+    if (strlen(config->demura_bmp_folder_path) == 0) {
+        config->enable_cdmc = false;
+        config->enable_dmc = false;
+    }
     return 0;
 }
 

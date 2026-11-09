@@ -442,7 +442,7 @@ int main(int argc, char *argv[]) {
     // 固定的 GStreamer 管線：抓取背景虛擬桌面 DISPLAY=:1 (120 FPS)
     gchar *pipeline_str = g_strdup_printf(
         "ximagesrc display-name=:1 use-damage=0 ! video/x-raw, framerate=120/1 ! "
-        "nvvidconv ! video/x-raw(memory:NVMM), width=%d, height=%d, format=RGBA ! appsink name=mysink sync=true",
+        "nvvidconv ! video/x-raw(memory:NVMM), width=%d, height=%d, format=RGBA ! appsink name=mysink sync=false max-buffers=1 drop=true",
         ctx.canvas_width, ctx.canvas_height
     );
 

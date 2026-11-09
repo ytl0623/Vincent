@@ -73,14 +73,18 @@ __global__ void dg_cal(int *DG, unsigned char *in_frame, int pitch, int w, int h
         int frame_pixel_idx = y * pitch + x * 4; //frame_pixel_idx(ARGB)
     
         //float scale = (bit_depth == 10) ? 4 : 16; //4096-?1024 : 4096->256
-        float scale = 16.0f;
+        // 整數四捨五入位移優化 (取代耗時的 float 除法與 roundf)
+        int R_index = in_frame[frame_pixel_idx+FRAME_R]*4;
+        int r_val = (DG[R_index*DEMURA_COLORS+REF_R] + 8) >> 4;
+        in_frame[frame_pixel_idx+FRAME_R] = (unsigned char)((r_val < 0) ? 0 : (r_val > 255) ? 255 : r_val);
 
-        int R_index = in_frame[frame_pixel_idx+FRAME_R]*4; // 256 -> 1024
-        in_frame[frame_pixel_idx+FRAME_R] = (unsigned char)roundf((float)DG[R_index*DEMURA_COLORS+REF_R]/scale);// 4096 -> 255
-        int G_index = in_frame[frame_pixel_idx+FRAME_G]*4; // 256 -> 1024
-        in_frame[frame_pixel_idx+FRAME_G] = (unsigned char)roundf((float)DG[G_index*DEMURA_COLORS+REF_G]/scale);// 4096 -> 255
-        int B_index = in_frame[frame_pixel_idx+FRAME_B]*4; // 256 -> 1024
-        in_frame[frame_pixel_idx+FRAME_B] = (unsigned char)roundf((float)DG[B_index*DEMURA_COLORS+REF_B]/scale);// 4096 -> 255
+        int G_index = in_frame[frame_pixel_idx+FRAME_G]*4;
+        int g_val = (DG[G_index*DEMURA_COLORS+REF_G] + 8) >> 4;
+        in_frame[frame_pixel_idx+FRAME_G] = (unsigned char)((g_val < 0) ? 0 : (g_val > 255) ? 255 : g_val);
+
+        int B_index = in_frame[frame_pixel_idx+FRAME_B]*4;
+        int b_val = (DG[B_index*DEMURA_COLORS+REF_B] + 8) >> 4;
+        in_frame[frame_pixel_idx+FRAME_B] = (unsigned char)((b_val < 0) ? 0 : (b_val > 255) ? 255 : b_val);
     }
 }
 
@@ -97,14 +101,18 @@ __global__ void dg_cal_dual(const int *DG_L, const int *DG_R, unsigned char *in_
         const int *DG = (x < split_x) ? DG_L : DG_R;
     
         //float scale = (bit_depth == 10) ? 4 : 16; //4096-?1024 : 4096->256
-        float scale = 16.0f;
+        // 整數四捨五入位移優化 (取代耗時的 float 除法與 roundf)
+        int R_index = in_frame[frame_pixel_idx+FRAME_R]*4;
+        int r_val = (DG[R_index*DEMURA_COLORS+REF_R] + 8) >> 4;
+        in_frame[frame_pixel_idx+FRAME_R] = (unsigned char)((r_val < 0) ? 0 : (r_val > 255) ? 255 : r_val);
 
-        int R_index = in_frame[frame_pixel_idx+FRAME_R]*4; // 256 -> 1024
-        in_frame[frame_pixel_idx+FRAME_R] = (unsigned char)roundf((float)DG[R_index*DEMURA_COLORS+REF_R]/scale);// 4096 -> 255
-        int G_index = in_frame[frame_pixel_idx+FRAME_G]*4; // 256 -> 1024
-        in_frame[frame_pixel_idx+FRAME_G] = (unsigned char)roundf((float)DG[G_index*DEMURA_COLORS+REF_G]/scale);// 4096 -> 255
-        int B_index = in_frame[frame_pixel_idx+FRAME_B]*4; // 256 -> 1024
-        in_frame[frame_pixel_idx+FRAME_B] = (unsigned char)roundf((float)DG[B_index*DEMURA_COLORS+REF_B]/scale);// 4096 -> 255
+        int G_index = in_frame[frame_pixel_idx+FRAME_G]*4;
+        int g_val = (DG[G_index*DEMURA_COLORS+REF_G] + 8) >> 4;
+        in_frame[frame_pixel_idx+FRAME_G] = (unsigned char)((g_val < 0) ? 0 : (g_val > 255) ? 255 : g_val);
+
+        int B_index = in_frame[frame_pixel_idx+FRAME_B]*4;
+        int b_val = (DG[B_index*DEMURA_COLORS+REF_B] + 8) >> 4;
+        in_frame[frame_pixel_idx+FRAME_B] = (unsigned char)((b_val < 0) ? 0 : (b_val > 255) ? 255 : b_val);
     }
 }
 

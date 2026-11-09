@@ -192,7 +192,8 @@ void gpucal_process(CUeglFrame eglFrame, void **usrptr) {
             dmc_module->process(d_frame, pitch);
         }
     }
-    cuCtxSynchronize();
+    // 優化: main.cpp 緊接著呼叫 cudaDeviceSynchronize()，此處省略多餘全域同步以減少 Context 切換開銷
+    // cuCtxSynchronize();
 }
 
 void deinit_process() {
